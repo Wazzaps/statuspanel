@@ -1,6 +1,7 @@
 #include "ble.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <host/ble_hs.h>
 #include <nimble/nimble_port.h>
 #include <nimble/nimble_port_freertos.h>
@@ -12,6 +13,11 @@
 #include "protocol.h"
 
 #define TAG "ble"
+
+/** A client that didn't subscribe to the events by then is disconnected */
+#define SUBSCRIBE_TIMEOUT_US (10 * 1000 * 1000)
+
+static esp_timer_handle_t m_subscribe_timer;
 
 static volatile uint16_t m_connection = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t m_event_chr_handle;
@@ -51,6 +57,19 @@ static void request_fast_connection(uint16_t connection) {
     ble_gap_update_params(connection, &params);
 }
 
+/**
+ * Some systems keep the connection open after the program that made it dies, which would leave
+ * us unreachable. So hang up if the program died before it subscribed to the events, and
+ * also when the subscription goes away (see BLE_GAP_EVENT_SUBSCRIBE).
+ */
+static void on_subscribe_timeout(void* arg) {
+    uint16_t connection = m_connection;
+    if (connection != BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGW(TAG, "client didn't subscribe in time");
+        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
 static int ble_gap_event(struct ble_gap_event* event, void* arg) {
     switch (event->type) {
         case BLE_GAP_EVENT_CONNECT: {
@@ -61,11 +80,14 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg) {
             ESP_LOGI(TAG, "connected");
             m_connection = event->connect.conn_handle;
             request_fast_connection(m_connection);
+            esp_timer_stop(m_subscribe_timer); // fails if it's not running, which is fine
+            ESP_ERROR_CHECK(esp_timer_start_once(m_subscribe_timer, SUBSCRIBE_TIMEOUT_US));
         } break;
 
         case BLE_GAP_EVENT_DISCONNECT: {
             ESP_LOGI(TAG, "disconnected, reason 0x%x", event->disconnect.reason);
             m_connection = BLE_HS_CONN_HANDLE_NONE;
+            esp_timer_stop(m_subscribe_timer);
             image_receiver_reset();
             ble_advertise();
         } break;
@@ -78,11 +100,12 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg) {
         } break;
 
         case BLE_GAP_EVENT_SUBSCRIBE: {
-            // Some systems keep the connection open after the program that made it dies, which would
-            // leave us unreachable. The subscription does go away, so take it as a sign to hang up.
-            if (event->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_WRITE &&
-                event->subscribe.attr_handle == m_event_chr_handle &&
-                event->subscribe.prev_notify && !event->subscribe.cur_notify) {
+            if (event->subscribe.attr_handle != m_event_chr_handle) {
+                break;
+            }
+            if (event->subscribe.cur_notify) {
+                esp_timer_stop(m_subscribe_timer);
+            } else if (event->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_WRITE && event->subscribe.prev_notify) {
                 ble_gap_terminate(event->subscribe.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
             }
         } break;
@@ -195,6 +218,12 @@ static void ble_host_task(void* param) {
 }
 
 void init_ble(void) {
+    const esp_timer_create_args_t timer_args = {
+        .callback = on_subscribe_timeout,
+        .name = "ble_subscribe",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &m_subscribe_timer));
+
     ESP_ERROR_CHECK(nimble_port_init());
 
     ble_svc_gap_init();
