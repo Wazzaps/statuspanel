@@ -1,5 +1,6 @@
 #include "image_receiver.h"
 
+#include <string.h>
 #include <esp_log.h>
 #include <esp_rom_crc.h>
 
@@ -32,11 +33,12 @@ static void send_result(uint8_t image_id, uint8_t result) {
     ble_send_event(&message, sizeof(message));
 }
 
-static void handle_begin(const struct os_mbuf* message) {
+static void handle_begin(const uint8_t* message, size_t size) {
     image_receiver_reset();
 
     msg_image_begin_t begin = {0};
-    if (os_mbuf_copydata(message, 0, sizeof(begin), &begin) != 0 ||
+    memcpy(&begin, message, size < sizeof(begin) ? size : sizeof(begin));
+    if (size < sizeof(begin) ||
         begin.format != FORMAT_BGR565_HEATSHRINK_10_9 ||
         begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
         (uint32_t)begin.width * begin.height > MAX_IMAGE_PIXELS ||
@@ -60,23 +62,24 @@ static void handle_begin(const struct os_mbuf* message) {
     m_received = 0;
 }
 
-static void handle_data(const struct os_mbuf* message) {
+static void handle_data(const uint8_t* message, size_t size) {
     msg_image_data_t header;
-    if (os_mbuf_copydata(message, 0, sizeof(header), &header) != 0) {
+    if (size < sizeof(header)) {
         return;
     }
+    memcpy(&header, message, sizeof(header));
     if (m_image == NULL || header.image_id != m_image->id) {
         // Leftovers of an image that already failed, the client was told about it
         return;
     }
 
-    size_t size = OS_MBUF_PKTLEN(message) - sizeof(header);
+    size -= sizeof(header);
     if (header.offset != m_received || size > m_image->size - m_received) {
         image_receiver_reset();
         send_result(header.image_id, RESULT_DATA_LOST);
         return;
     }
-    os_mbuf_copydata(message, sizeof(header), size, m_image->data + m_received);
+    memcpy(m_image->data + m_received, message + sizeof(header), size);
     m_received += size;
 
     if (m_received == m_image->size) {
@@ -96,13 +99,14 @@ static void handle_data(const struct os_mbuf* message) {
     }
 }
 
-void image_receiver_handle(const struct os_mbuf* message) {
-    uint8_t type = 0;
-    os_mbuf_copydata(message, 0, sizeof(type), &type);
-    switch (type) {
-        case MSG_IMAGE_BEGIN: handle_begin(message); break;
-        case MSG_IMAGE_DATA: handle_data(message); break;
+void image_receiver_handle(const uint8_t* message, size_t size) {
+    if (size == 0) {
+        return;
+    }
+    switch (message[0]) {
+        case MSG_IMAGE_BEGIN: handle_begin(message, size); break;
+        case MSG_IMAGE_DATA: handle_data(message, size); break;
         case MSG_KEEPALIVE: renderer_keepalive(); break;
-        default: ESP_LOGW(TAG, "unknown message type %u", type); break;
+        default: ESP_LOGW(TAG, "unknown message type %u", message[0]); break;
     }
 }

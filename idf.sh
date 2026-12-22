@@ -84,6 +84,14 @@ fi
 [[ -e "$IDF_PYTHON_ENV_PATH/.complete" ]] || install_python_env
 [[ -e "$TOOLS_STAMP" ]] || install_tools
 
+# Shared between the firmware and the client, whoever has it can use the panel
+KEY_FILE="$ROOT/statuspanel.key"
+if [[ ! -e "$KEY_FILE" ]]; then
+    echo ">> Creating a new key in $KEY_FILE" >&2
+    (umask 077 && head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' >"$KEY_FILE.tmp")
+    mv "$KEY_FILE.tmp" "$KEY_FILE"
+fi
+
 if [[ -z "${ESPPORT:-}" ]]; then
     ESPPORT="$(find_port)"
     if [[ -n "$ESPPORT" ]]; then

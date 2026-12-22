@@ -1,0 +1,5 @@
+#pragma once
+
+#include <stdint.h>
+
+static const uint8_t PRE_SHARED_KEY[] = { @PSK_BYTES@ };

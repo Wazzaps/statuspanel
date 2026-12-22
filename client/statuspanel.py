@@ -6,25 +6,37 @@
 """
 
 import asyncio
+import hmac
 import itertools
+import os
 import struct
 import zlib
 from collections.abc import Callable
+from pathlib import Path
 from typing import NamedTuple
 
 import heatshrink2
 import numpy as np
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image, ImageColor
 
+# Created by idf.sh, and compiled into the firmware
+KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
+
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
 EVENT_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170004"
 
-INFO = struct.Struct("<BHHIH")  # version, width, height, max image size, max write size
+INFO = struct.Struct("<BH16s")  # version, max write size, nonce
+HELLO = struct.Struct("<B16s32s")  # type, nonce, proof
+WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
+SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
 IMAGE_BEGIN = struct.Struct("<BBBHHHBHII")
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
@@ -34,8 +46,10 @@ CLICK = struct.Struct("<BBHH")  # type, id, x, y
 MSG_IMAGE_BEGIN = 0x01
 MSG_IMAGE_DATA = 0x02
 MSG_KEEPALIVE = 0x03
+MSG_HELLO = 0x04
 MSG_IMAGE_RESULT = 0x81
 MSG_CLICK = 0x82
+MSG_WELCOME = 0x83
 
 FORMAT_BGR565_HEATSHRINK_10_9 = 0x01
 
@@ -47,10 +61,60 @@ SEND_ATTEMPTS = 3
 # The system queues everything we write, so waiting for the result includes most of the transfer
 RESULT_TIMEOUT = 5
 MIN_BYTES_PER_SECOND = 5000
+WELCOME_TIMEOUT = 5
 
 
 class PanelError(Exception):
     pass
+
+
+def load_key(path: Path = KEY_FILE) -> bytes:
+    try:
+        key = bytes.fromhex(path.read_text().strip())
+    except FileNotFoundError:
+        raise PanelError(f"{path} is missing, it's created when building the firmware") from None
+    except ValueError:
+        key = b""
+    if len(key) != 32:
+        raise PanelError(f"{path} must have 64 hex digits")
+    return key
+
+
+class Session:
+    """Encrypts the messages, with keys that are only good for a single connection. See protocol.h."""
+
+    def __init__(self, key: bytes, panel_nonce: bytes):
+        self._key = key
+        self._nonces = panel_nonce + os.urandom(16)
+        self._to_panel = AESGCM(self._derive(b"to panel"))
+        self._to_client = AESGCM(self._derive(b"to client"))
+        self._sent = 0
+        self._received = 0
+
+    def _derive(self, label: bytes) -> bytes:
+        return hmac.digest(self._key, label + self._nonces, "sha256")
+
+    def hello(self) -> bytes:
+        return HELLO.pack(MSG_HELLO, self._nonces[16:], self._derive(b"hello"))
+
+    def seal(self, message: bytes) -> bytes:
+        self._sent += 1
+        if self._sent >= 2**32:
+            raise PanelError("too many messages, have to reconnect")
+        counter = self._sent.to_bytes(4, "little")
+        return counter + self._to_panel.encrypt(counter + bytes(8), message, None)
+
+    def open(self, sealed: bytes) -> bytes | None:
+        """Returns None if it's not from the panel, or was already received."""
+        counter = int.from_bytes(sealed[:4], "little")
+        if counter <= self._received:
+            return None
+        try:
+            message = self._to_client.decrypt(sealed[:4] + bytes(8), sealed[4:], None)
+        except InvalidTag:
+            return None
+        self._received = counter
+        return message
 
 
 class Click(NamedTuple):
@@ -85,8 +149,10 @@ def encode_image(image: Image.Image) -> EncodedImage:
 class Panel:
     """A connected panel, use `Panel.connect` to get one."""
 
-    def __init__(self, client: BleakClient, disconnected: asyncio.Event):
+    def __init__(self, client: BleakClient, disconnected: asyncio.Event, session: Session, max_write_size: int):
         self._client = client
+        self._session = session
+        self._welcome = asyncio.Event()
         self._disconnected = disconnected
         self._ids = itertools.cycle(range(1, 256))  # 0 means "no image"
         self._result: tuple[int, asyncio.Future[int]] | None = None
@@ -95,11 +161,16 @@ class Panel:
         self.width = 0
         self.height = 0
         self.max_image_size = 0
-        self._max_write_size = 0
+        self._max_message_size = max_write_size - SEALED_OVERHEAD
 
     @classmethod
-    async def connect(cls, address: str | None = None, timeout: float = 10) -> "Panel":
-        """Connect to the panel with the given address, or to the first one found."""
+    async def connect(cls, address: str | None = None, timeout: float = 10, key: bytes | None = None) -> "Panel":
+        """Connect to the panel with the given address, or to the first one found.
+
+        `key` must be the one that's in the firmware, the default is to take it from `KEY_FILE`.
+        """
+        if key is None:
+            key = load_key()
         if address is not None:
             device = await BleakScanner.find_device_by_address(address, timeout=timeout)
         else:
@@ -113,16 +184,24 @@ class Panel:
         client = BleakClient(device, disconnected_callback=lambda _: disconnected.set())
         await client.connect()
         try:
-            panel = cls(client, disconnected)
             info = await client.read_gatt_char(INFO_UUID)
             if info[0] != PROTOCOL_VERSION:
                 raise PanelError(f"panel speaks protocol version {info[0]}, expected {PROTOCOL_VERSION}")
-            _, panel.width, panel.height, panel.max_image_size, panel._max_write_size = INFO.unpack(info)
+            _, max_write_size, nonce = INFO.unpack(info)
+            panel = cls(client, disconnected, Session(key, nonce), max_write_size)
             await client.start_notify(EVENT_UUID, panel._handle_event)
+            await panel._handshake()
             return panel
         except BaseException:
             await client.disconnect()
             raise
+
+    async def _handshake(self) -> None:
+        try:
+            await self._client.write_gatt_char(IMAGE_UUID, self._session.hello(), response=True)
+            await asyncio.wait_for(self._welcome.wait(), WELCOME_TIMEOUT)
+        except (BleakError, TimeoutError) as e:
+            raise PanelError("the panel didn't accept our key, was it flashed with another one?") from e
 
     async def __aenter__(self) -> "Panel":
         return self
@@ -167,7 +246,7 @@ class Panel:
 
     async def _send(self, image_id: int, image: EncodedImage, view: int, header_height: int, background: int) -> int:
         data = image.data
-        chunk_size = self._max_write_size - IMAGE_DATA.size
+        chunk_size = self._max_message_size - IMAGE_DATA.size
 
         future = asyncio.get_running_loop().create_future()
         self._result = (image_id, future)
@@ -197,7 +276,7 @@ class Panel:
     async def _write(self, message: bytes, response: bool = False) -> None:
         if self._disconnected.is_set():
             raise PanelError("disconnected")
-        await self._client.write_gatt_char(IMAGE_UUID, message, response=response)
+        await self._client.write_gatt_char(IMAGE_UUID, self._session.seal(message), response=response)
 
     async def _wait_result(self, future: asyncio.Future[int], timeout: float) -> int:
         disconnected = asyncio.ensure_future(self._disconnected.wait())
@@ -209,8 +288,14 @@ class Panel:
             return future.result()
         raise PanelError("disconnected" if self._disconnected.is_set() else "panel didn't answer")
 
-    def _handle_event(self, _, message: bytearray) -> None:
-        if message[0] == MSG_IMAGE_RESULT:
+    def _handle_event(self, _, sealed: bytearray) -> None:
+        message = self._session.open(bytes(sealed))
+        if message is None:
+            return
+        if message[0] == MSG_WELCOME:
+            _, self.width, self.height, self.max_image_size = WELCOME.unpack(message)
+            self._welcome.set()
+        elif message[0] == MSG_IMAGE_RESULT:
             _, image_id, result = IMAGE_RESULT.unpack(message)
             if self._result is not None and self._result[0] == image_id and not self._result[1].done():
                 self._result[1].set_result(result)

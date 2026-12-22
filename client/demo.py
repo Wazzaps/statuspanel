@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["bleak>=1.0", "heatshrink2>=0.13", "numpy", "pillow>=10.1", "psutil"]
+# dependencies = ["bleak>=1.0", "cryptography>=42", "heatshrink2>=0.13", "numpy", "pillow>=10.1", "psutil"]
 # ///
 """Keeps a small dashboard on the status panel up to date, and reacts to clicks on it."""
 

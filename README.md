@@ -30,4 +30,7 @@ Noisy images work, but take seconds to send and are redrawn slower.
 A red rectangle in the top right corner means that there was no new image or keepalive
 (`panel.keepalive()`) for 30 seconds, so what's on screen may be outdated.
 
-There is no pairing, anyone in range can connect while no other client is.
+Everything sent in both directions is encrypted with a key from `statuspanel.key`. It's created by
+the first build and compiled into the firmware, so every computer that uses the panel needs a copy of
+that file. Delete it, build and flash to change the key. It's stored in the flash as is, so someone
+who can connect to the board's USB port can read it.

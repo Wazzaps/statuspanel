@@ -6,6 +6,14 @@
  * The messages exchanged over BLE. Everything is little endian.
  * Keep in sync with client/statuspanel.py, and bump the version on breaking changes.
  *
+ * Everything is encrypted, using a key that both sides know in advance (statuspanel.key):
+ * - The computer reads the info, subscribes to the events, and writes a HELLO. That one has a proof
+ *   that it knows the key, which is HMAC-SHA256(key, "hello" || panel nonce || client nonce).
+ * - The panel answers with a WELCOME event, already encrypted. From here on every message is, in both
+ *   directions, using AES-256-GCM. The keys are made like the proof, but with "to panel" and "to client".
+ * - An encrypted message is a 32bit counter, the encrypted data, and the 16 byte tag. The counter goes up
+ *   with every message in that direction, and followed by 8 zeros it's also the IV.
+ *
  * To show an image the computer writes one IMAGE_BEGIN followed by as many
  * IMAGE_DATA as needed to the image characteristic (without response, for speed).
  * The panel answers with one IMAGE_RESULT notification on the event characteristic,
@@ -14,7 +22,11 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 2
+#define PROTOCOL_VERSION 3
+
+#define SESSION_NONCE_SIZE 16
+#define SEALED_TAG_SIZE 16
+#define SEALED_OVERHEAD (sizeof(uint32_t) + SEALED_TAG_SIZE)
 
 /** Enough for a full screen of incompressible data, heatshrink adds at most 1 bit per byte */
 #define MAX_IMAGE_SIZE (640 * 1024)
@@ -27,17 +39,19 @@
     BLE_UUID128_DECLARE((n), 0x00, 0x17, 0x47, 0x50, 0xa1, 0xf8, 0x9f, 0xf9, 0x4d, 0x4d, 0x0b, 0x4a, 0xd4, 0x15, 0x8d)
 
 #define SERVICE_UUID    PROTOCOL_UUID(0x01)
-#define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t
-#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
-#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, IMAGE_RESULT and CLICK
+#define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t, not encrypted
+#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, HELLO, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
+#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT and CLICK
 
 enum {
     MSG_IMAGE_BEGIN  = 0x01,
     MSG_IMAGE_DATA   = 0x02,
     /** Just the type, nothing else */
     MSG_KEEPALIVE    = 0x03,
+    MSG_HELLO        = 0x04,
     MSG_IMAGE_RESULT = 0x81,
     MSG_CLICK        = 0x82,
+    MSG_WELCOME      = 0x83,
 };
 
 enum {
@@ -56,16 +70,29 @@ enum {
 
 typedef struct __attribute__((packed)) {
     uint8_t version;
-    uint16_t width;
-    uint16_t height;
-    uint32_t max_image_size;
     /**
      * The biggest message that fits in a single write on this connection. The computer
      * should know that too, but BlueZ sometimes keeps reporting the value from before
      * the MTU was negotiated, which makes everything a lot slower.
      */
     uint16_t max_write_size;
+    /** Different on every connection */
+    uint8_t nonce[SESSION_NONCE_SIZE];
 } info_t;
+
+/** The only message that's not encrypted */
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    uint8_t nonce[SESSION_NONCE_SIZE];
+    uint8_t proof[32];
+} msg_hello_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    uint16_t width;
+    uint16_t height;
+    uint32_t max_image_size;
+} msg_welcome_t;
 
 typedef struct __attribute__((packed)) {
     uint8_t type;

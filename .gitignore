@@ -1,5 +1,7 @@
 # ESP-IDF + toolchain, bootstrapped by ./idf.sh
 /.esp/
+# The pre-shared key, created by ./idf.sh
+/statuspanel.key
 /firmware/build/
 /firmware/managed_components/
 /firmware/sdkconfig
