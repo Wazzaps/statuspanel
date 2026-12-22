@@ -29,6 +29,7 @@ typedef struct image {
     uint8_t transition;
     uint16_t transition_duration;
     bool transition_blur;
+    bool autolock;
 
     /** For starting from the middle of the image, when it's scrolled */
     decompressor_checkpoint_t* checkpoints;

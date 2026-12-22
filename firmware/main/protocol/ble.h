@@ -10,3 +10,6 @@ void init_ble(void);
  * encrypted. Dropped if there is no client. Can be called from any task.
  */
 void ble_send_event(const void* message, size_t size);
+
+/** Disconnect the client, if there is one. Can be called from any task */
+void ble_disconnect(void);

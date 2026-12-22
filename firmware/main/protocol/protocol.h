@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 10
+#define PROTOCOL_VERSION 11
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -150,6 +150,11 @@ typedef struct __attribute__((packed)) {
     uint16_t transition_duration;
     /** Whether to blur during the transition. It's smoother without, and then the blur grows back at the end */
     uint8_t transition_blur;
+    /**
+     * Whether to stop showing it after 60 seconds without a new image or KEEPALIVE. The screen is then the same as
+     * before the first image, and if there's still a connection it's closed, so that the client starts over.
+     */
+    uint8_t autolock;
     /** Size of the compressed data, and its CRC32 (the zlib one) */
     uint32_t size;
     uint32_t crc;

@@ -64,6 +64,7 @@ static void handle_begin(const uint8_t* message, size_t size) {
     m_image->transition = begin.transition;
     m_image->transition_duration = begin.transition_duration;
     m_image->transition_blur = begin.transition_blur != 0;
+    m_image->autolock = begin.autolock != 0;
     m_expected_crc = begin.crc;
     m_received = 0;
 }

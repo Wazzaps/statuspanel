@@ -52,6 +52,13 @@ void ble_send_event(const void* message, size_t size) {
     xSemaphoreGive(m_session_lock);
 }
 
+void ble_disconnect(void) {
+    uint16_t connection = m_connection;
+    if (connection != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
 /**
  * Ask for everything that makes the image transfer faster. These are
  * all best effort, it still works if the computer refuses.
@@ -75,11 +82,8 @@ static void request_fast_connection(uint16_t connection) {
  * subscription to the events goes away (see BLE_GAP_EVENT_SUBSCRIBE).
  */
 static void on_hello_timeout(void* arg) {
-    uint16_t connection = m_connection;
-    if (connection != BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGW(TAG, "client didn't say hello in time");
-        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
-    }
+    ESP_LOGW(TAG, "client didn't say hello in time");
+    ble_disconnect();
 }
 
 static void reset_session(void) {

@@ -12,6 +12,7 @@
 #include "connecting.h"
 #include "drivers/lcd_panel.h"
 #include "framebuffer.h"
+#include "protocol/ble.h"
 #include "pull.h"
 #include "scroll.h"
 
@@ -19,6 +20,8 @@
 
 /** The mark for an outdated image, a red rectangle in the top right corner */
 #define OUTDATED_AFTER_US (30 * 1000 * 1000)
+/** The same, for hiding images that have `autolock` */
+#define AUTOLOCK_AFTER_US (60 * 1000 * 1000)
 #define OUTDATED_COLOR 0x001f
 #define OUTDATED_WIDTH 24
 #define OUTDATED_HEIGHT 16
@@ -312,6 +315,26 @@ static void renderer_task(void* arg) {
         outdated = render_start - last_update >= OUTDATED_AFTER_US;
         if (outdated != was_outdated) {
             ESP_LOGI(TAG, "%s", outdated ? "no updates, image is outdated" : "image is up to date again");
+        }
+
+        if (image != NULL && image->autolock && render_start - last_update >= AUTOLOCK_AFTER_US) {
+            ESP_LOGI(TAG, "no updates, locking");
+            image_free(image);
+            image_free(pull_image);
+            image_free((image_t*)transition.from);
+            image_free((image_t*)pull_transition.from);
+            image = pull_image = NULL;
+            transition.from = pull_transition.from = NULL;
+            pulling = false;
+
+            taskENTER_CRITICAL(&m_touch_lock);
+            pull_reset(&m_pull);
+            m_pull_id = 0;
+            m_shown_image = (image_t){0};
+            taskEXIT_CRITICAL(&m_touch_lock);
+
+            // If the client is still there but was stuck, it has to know that its image is gone
+            ble_disconnect();
         }
 
         if (transition.from != NULL) {

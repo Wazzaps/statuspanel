@@ -28,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -39,7 +39,7 @@ HELLO = struct.Struct("<B16s32s")  # type, nonce, proof
 WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
-IMAGE_BEGIN = struct.Struct("<BBBBHHHBHBHBII")
+IMAGE_BEGIN = struct.Struct("<BBBBHHHBHBHBBII")
 EFFECTS = struct.Struct("<256s3s256sHHBB")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
@@ -364,6 +364,7 @@ class Panel:
         background: str = "black",
         transition: Transition | None = None,
         pullable: bool = False,
+        autolock: bool = True,
     ) -> int:
         """Show an image, returns its id once it is fully received by the panel.
 
@@ -374,21 +375,26 @@ class Panel:
         This doesn't wait for the `transition` to end. An image without one that's sent in the middle
         doesn't stop it if `view` is the same, and otherwise it's shown right away.
 
+        The panel stops showing the image after 60 seconds without `keepalive` or a new one, like when the
+        computer is off or too far. It also disconnects then, so connect and show it again. Turn `autolock` off
+        only for images that are fine to leave on screen, like art.
+
         With `pullable` the image from `set_pull_image` can be pulled down over this one. An image that's sent
         while that happens is dropped, so when `on_pull` is called in the middle of this send it again.
         """
         role = IMAGE_SHOW_PULLABLE if pullable else IMAGE_SHOW
-        return await self._send_image(image, role, view, header_height, background, transition)
+        return await self._send_image(image, role, view, header_height, background, transition, autolock)
 
     async def set_pull_image(
-        self, image: Image.Image | IndexedImage | EncodedImage, *, view: int = 0, background: str = "black"
+        self, image: Image.Image | IndexedImage | EncodedImage, *, view: int = 0, background: str = "black",
+        autolock: bool = True,
     ) -> int:
         """Give the panel an image that can be pulled down from the top of the screen, following the finger.
 
         It replaces the last one. After it's opened (see `on_pull`) it's the same as an image from `show`,
         and a new one is needed for the next time. It's fine to cancel this in the middle.
         """
-        return await self._send_image(image, IMAGE_TO_PULL, view, 0, background, None)
+        return await self._send_image(image, IMAGE_TO_PULL, view, 0, background, None, autolock)
 
     async def _send_image(
         self,
@@ -398,6 +404,7 @@ class Panel:
         header_height: int,
         background: str,
         transition: Transition | None,
+        autolock: bool,
     ) -> int:
         if isinstance(image, Image.Image):
             image = await asyncio.to_thread(encode_image, image)
@@ -409,7 +416,7 @@ class Panel:
             for _ in range(SEND_ATTEMPTS):
                 image_id = next(self._ids)
                 result = await self._send(
-                    image_id, image, role, view, header_height, encode_color(background), transition
+                    image_id, image, role, view, header_height, encode_color(background), transition, autolock
                 )
                 if result == RESULT_OK:
                     return image_id
@@ -433,6 +440,7 @@ class Panel:
         header_height: int,
         background: int,
         transition: Transition | None,
+        autolock: bool,
     ) -> int:
         data = image.data
         chunk_size = self._max_message_size - IMAGE_DATA.size
@@ -453,6 +461,7 @@ class Panel:
                 transition.wipe if transition is not None else 0,
                 round(transition.seconds * 1000) if transition is not None else 0,
                 transition is None or transition.blur,
+                autolock,
                 len(data),
                 zlib.crc32(data),
             )

@@ -44,6 +44,8 @@ pulling down from the top of the main page opens it, following the finger. Swipe
 to another scene. Use `--scene NAME` and `--idle-after SECONDS` to try it. With `--locked` there is
 only a lock screen and the art. The statusline is still there, but does nothing.
 
+After 60 seconds without the computer the panel hides any page but the art, until it's back.
+
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
 It can also wipe gradually from one image to the next, see `transition` in `Panel.show()`.
 
