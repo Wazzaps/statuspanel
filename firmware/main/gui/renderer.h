@@ -6,7 +6,7 @@
 void init_renderer(void);
 
 /**
- * Show a new image, starting from the next frame. Takes ownership of the
+ * Show a new image starting from the next frame, or keep it for pulling, depending on its role. Takes ownership of the
  * image, never blocks, and can be called from any task.
  */
 void renderer_set_image(image_t* image);
@@ -36,5 +36,18 @@ typedef struct {
 /** Tell where the finger is, for scrolling. Call this for every reading from the touch controller */
 void renderer_touch(int x, int y);
 
-/** The finger was lifted. Returns true if that was a click on the image, and not scrolling */
-bool renderer_release(click_t* click, drag_t* drag);
+typedef enum {
+    /** On the image, and not scrolling. Sets `click` */
+    RELEASE_CLICK,
+    /** Sets `drag` */
+    RELEASE_DRAG,
+    /** The image that was waiting for it was pulled down, and either opened or not. Sets `pulled_id` */
+    RELEASE_PULL_OPENED,
+    RELEASE_PULL_CLOSED,
+} release_t;
+
+/** The finger was lifted. Returns what it did */
+release_t renderer_release(click_t* click, drag_t* drag, uint8_t* pulled_id);
+
+/** How many images were opened by pulling them. Images that are older than the last time are stale */
+unsigned renderer_get_open_count(void);

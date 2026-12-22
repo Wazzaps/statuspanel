@@ -28,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -39,13 +39,14 @@ HELLO = struct.Struct("<B16s32s")  # type, nonce, proof
 WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
-IMAGE_BEGIN = struct.Struct("<BBBHHHBHBHBII")
+IMAGE_BEGIN = struct.Struct("<BBBBHHHBHBHBII")
 OVERLAY_AND_BLUR = struct.Struct("<3s256sHHBB")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
 CLICK = struct.Struct("<BBHH")  # type, id, x, y
 DRAG = struct.Struct("<BBHHHH")
+PULL = struct.Struct("<BBB")
 
 MSG_IMAGE_BEGIN = 0x01
 MSG_IMAGE_DATA = 0x02
@@ -55,6 +56,11 @@ MSG_IMAGE_RESULT = 0x81
 MSG_CLICK = 0x82
 MSG_WELCOME = 0x83
 MSG_DRAG = 0x84
+MSG_PULL = 0x85
+
+IMAGE_SHOW = 0x00
+IMAGE_SHOW_PULLABLE = 0x01
+IMAGE_TO_PULL = 0x02
 
 FORMAT_BGR565 = 0x01
 FORMAT_INDEXED = 0x02
@@ -129,6 +135,14 @@ class Click(NamedTuple):
     """In the image, so it doesn't matter how far it was scrolled"""
     image_id: int
     """What `show` returned for the image that was on screen when clicked"""
+
+
+class Pull(NamedTuple):
+    """The image from `set_pull_image` was pulled from the top of the screen, and the finger was lifted."""
+
+    opened: bool
+    """Whether it's shown now, otherwise it went back up"""
+    image_id: int
 
 
 class Wipe(IntEnum):
@@ -284,6 +298,7 @@ class Panel:
         self._send_lock = asyncio.Lock()
         self.on_click: Callable[[Click], None] = lambda click: None
         self.on_drag: Callable[[Drag], None] = lambda drag: None
+        self.on_pull: Callable[[Pull], None] = lambda pull: None
         self.width = 0
         self.height = 0
         self.max_image_size = 0
@@ -343,6 +358,7 @@ class Panel:
         header_height: int = 0,
         background: str = "black",
         transition: Transition | None = None,
+        pullable: bool = False,
     ) -> int:
         """Show an image, returns its id once it is fully received by the panel.
 
@@ -352,7 +368,32 @@ class Panel:
 
         This doesn't wait for the `transition` to end. An image without one that's sent in the middle
         doesn't stop it if `view` is the same, and otherwise it's shown right away.
+
+        With `pullable` the image from `set_pull_image` can be pulled down over this one. An image that's sent
+        while that happens is dropped, so when `on_pull` is called in the middle of this send it again.
         """
+        role = IMAGE_SHOW_PULLABLE if pullable else IMAGE_SHOW
+        return await self._send_image(image, role, view, header_height, background, transition)
+
+    async def set_pull_image(
+        self, image: Image.Image | IndexedImage | EncodedImage, *, view: int = 0, background: str = "black"
+    ) -> int:
+        """Give the panel an image that can be pulled down from the top of the screen, following the finger.
+
+        It replaces the last one. After it's opened (see `on_pull`) it's the same as an image from `show`,
+        and a new one is needed for the next time. It's fine to cancel this in the middle.
+        """
+        return await self._send_image(image, IMAGE_TO_PULL, view, 0, background, None)
+
+    async def _send_image(
+        self,
+        image: Image.Image | IndexedImage | EncodedImage,
+        role: int,
+        view: int,
+        header_height: int,
+        background: str,
+        transition: Transition | None,
+    ) -> int:
         if isinstance(image, Image.Image):
             image = await asyncio.to_thread(encode_image, image)
         elif isinstance(image, IndexedImage):
@@ -362,7 +403,9 @@ class Panel:
         async with self._send_lock:
             for _ in range(SEND_ATTEMPTS):
                 image_id = next(self._ids)
-                result = await self._send(image_id, image, view, header_height, encode_color(background), transition)
+                result = await self._send(
+                    image_id, image, role, view, header_height, encode_color(background), transition
+                )
                 if result == RESULT_OK:
                     return image_id
                 if result not in RETRYABLE_RESULTS:
@@ -380,6 +423,7 @@ class Panel:
         self,
         image_id: int,
         image: EncodedImage,
+        role: int,
         view: int,
         header_height: int,
         background: int,
@@ -394,6 +438,7 @@ class Panel:
             begin = IMAGE_BEGIN.pack(
                 MSG_IMAGE_BEGIN,
                 image_id,
+                role,
                 image.format,
                 image.width,
                 image.height,
@@ -445,6 +490,9 @@ class Panel:
         elif message[0] == MSG_DRAG:
             _, image_id, *positions = DRAG.unpack(message)
             self.on_drag(Drag(*positions, image_id))
+        elif message[0] == MSG_PULL:
+            _, image_id, opened = PULL.unpack(message)
+            self.on_pull(Pull(opened != 0, image_id))
         elif message[0] == MSG_CLICK:
             _, image_id, x, y = CLICK.unpack(message)
             self.on_click(Click(x, y, image_id))

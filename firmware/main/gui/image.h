@@ -16,6 +16,10 @@
 typedef struct image {
     /** Chosen by the sender, reported back with every click */
     uint8_t id;
+    /** See IMAGE_* in protocol.h */
+    uint8_t role;
+    /** What `renderer_get_open_count` was when it started to be received */
+    unsigned open_count;
     uint8_t view;
     uint8_t format;
     uint16_t width;
@@ -60,6 +64,9 @@ bool image_parse(image_t* image);
  * noisy details that take too long to decompress in every frame.
  */
 bool image_prepare(image_t* image);
+
+/** How wide the edge between the images is in a transition, in pixels */
+#define IMAGE_TRANSITION_EDGE 64
 
 /** The biggest size of the blur, in pixels */
 #define IMAGE_MAX_BLUR 8

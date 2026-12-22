@@ -456,12 +456,9 @@ static void put_part(const rows_t* rows, row_t row, int start, int end) {
     }
 }
 
-/** How wide the edge of a transition is */
-#define TRANSITION_EDGE 64
-
 /** How much of the new image there is, out of 32, at some distance from where the transition started */
 static int transition_amount(int edge, int distance) {
-    int amount = (edge - distance) * 32 / TRANSITION_EDGE;
+    int amount = (edge - distance) * 32 / IMAGE_TRANSITION_EDGE;
     return MIN(MAX(amount, 0), 32);
 }
 
@@ -509,7 +506,7 @@ static void render_transition(rows_t* to, const image_transition_t* transition, 
 
     const bool down = transition->type == TRANSITION_DOWN;
     const bool left = transition->type == TRANSITION_LEFT;
-    const int edge = transition->progress * ((down ? LCD_HEIGHT : LCD_WIDTH) + TRANSITION_EDGE);
+    const int edge = transition->progress * ((down ? LCD_HEIGHT : LCD_WIDTH) + IMAGE_TRANSITION_EDGE);
 
     if (down) {
         for (int y = 0; y < LCD_HEIGHT; y++) {
@@ -531,8 +528,8 @@ static void render_transition(rows_t* to, const image_transition_t* transition, 
     for (int x = 0; x < LCD_WIDTH; x++) {
         amounts[x] = transition_amount(edge, left ? LCD_WIDTH - 1 - x : x);
     }
-    int start = MAX(left ? LCD_WIDTH - edge : edge - TRANSITION_EDGE, 0) / 8 * 8;
-    int end = (MIN(left ? LCD_WIDTH - edge + TRANSITION_EDGE : edge, LCD_WIDTH) + 7) / 8 * 8;
+    int start = MAX(left ? LCD_WIDTH - edge : edge - IMAGE_TRANSITION_EDGE, 0) / 8 * 8;
+    int end = (MIN(left ? LCD_WIDTH - edge + IMAGE_TRANSITION_EDGE : edge, LCD_WIDTH) + 7) / 8 * 8;
     for (int y = 0; y < LCD_HEIGHT; y++) {
         row_t from_row = rows_get(from, y);
         row_t to_row = rows_get(to, y);

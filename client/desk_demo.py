@@ -29,7 +29,8 @@ from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
 from statuspanel import (
-    Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Transition, Wipe, encode_image
+    Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Pull, Transition, Wipe,
+    encode_image,
 )
 
 log = logging.getLogger("desk")
@@ -49,6 +50,12 @@ GREEN = "#a3c48c"
 BLUE = "#93b8c8"
 ORANGE = "#e2906b"
 
+# Backgrounds in the statusline, with light text on top
+DARK_AMBER = "#5c4228"
+DARK_BLUE = "#2f4048"
+DARK_ORANGE = "#54362b"
+DARK_GREEN = "#3a4733"
+
 SIZE = 480
 MARGIN = 16
 GAP = 10
@@ -64,6 +71,7 @@ PULL_DOWN_TRANSITION_TIME = 0.4
 
 IDLE_AFTER = 60
 IDLE_VIEW = 255  # The rest are for pages
+IDLE_OPTIONS = {"view": IDLE_VIEW, "background": BACKGROUND}
 IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
 IDLE_SHADE = 0.32
 IDLE_SHADE_TOP = 290
@@ -359,8 +367,11 @@ class Desk:
         self._last_touch = time.monotonic()
 
     def drag(self, drag: Drag, page: "Canvas | IdlePage | None") -> None:
-        """Pulling down from the top of the main page starts the minimal view, and swiping sideways there
-        switches the art. Anything else is just a touch."""
+        """Swiping sideways in the minimal view switches the art. Anything else is just a touch.
+
+        Pulling down from the top of the main page starts the minimal view. That's usually done by the panel so it
+        can follow the finger, see `pull`, but it gets here if the panel didn't have the image yet.
+        """
         right, down = drag.end_x - drag.start_x, drag.end_y - drag.start_y
         if isinstance(page, IdlePage) and abs(right) > MIN_SWIPE and abs(right) > abs(down):
             self.scene_offset += 1 if right < 0 else -1
@@ -374,6 +385,12 @@ class Desk:
         ):
             self._last_touch = -float("inf")
             self._manual_transition = Transition(Wipe.DOWN, PULL_DOWN_TRANSITION_TIME, blur=False)
+
+    def pull(self, pull: Pull) -> None:
+        """The panel opened the minimal view by itself, or almost did."""
+        self.touch()
+        if pull.opened:
+            self._last_touch = -float("inf")
 
     def transition(self, last: Canvas | IdlePage | None, page: Canvas | IdlePage) -> Transition | None:
         """How to replace the last page. Only the art is slow, anything else should react right away."""
@@ -392,10 +409,13 @@ class Desk:
         if time.monotonic() - self._last_touch >= self.idle_after:
             if self.page != self.home:
                 self.go(self.home)  # That's what a touch will wake up to
-            return self.idle(), {"view": IDLE_VIEW, "background": BACKGROUND}
+            return self.idle(), IDLE_OPTIONS
         self.header_height = 0
         page = self.page()
-        return page, {"view": self.view, "header_height": self.header_height, "background": BACKGROUND}
+        return page, {
+            "view": self.view, "header_height": self.header_height, "background": BACKGROUND,
+            "pullable": self.page == self.home,
+        }
 
     # Idle
 
@@ -424,9 +444,9 @@ class Desk:
         waiting = sum(session.state == SessionState.WAITING for session in self.data.sessions)
         actionable = sum(pr.is_actionable for pr in self.data.pull_requests)
         counts = [
-            (unread, paint_chat_icon, BLUE, self.slack),
-            (waiting, paint_spark_icon, ORANGE, self.claude),
-            (actionable, paint_pull_request_icon, GREEN, self.pull_requests),
+            (unread, paint_chat_icon, BLUE, DARK_BLUE, self.slack),
+            (waiting, paint_spark_icon, ORANGE, DARK_ORANGE, self.claude),
+            (actionable, paint_pull_request_icon, GREEN, DARK_GREEN, self.pull_requests),
         ]
         counts = [count for count in counts if count[0]]
         if meeting is None and not counts:
@@ -440,23 +460,23 @@ class Desk:
         x = left_end = SIZE - sum(widths)
         if meeting is not None:
             # Everything up to the counts, including what's behind the first arrow
-            canvas.draw.rectangle((0, 0, left_end + arrow, height), RAISED)
-        for (count, paint_icon, color, page), width in zip(counts, widths):
-            canvas.draw.rectangle((x + arrow, 0, SIZE, height), color)
-            canvas.shape(x, 0, arrow, height, color, lambda draw, scale: draw.polygon(
+            canvas.draw.rectangle((0, 0, left_end + arrow, height), CARD)
+        for (count, paint_icon, color, background, page), width in zip(counts, widths):
+            canvas.draw.rectangle((x + arrow, 0, SIZE, height), background)
+            canvas.shape(x, 0, arrow, height, background, lambda draw, scale: draw.polygon(
                 [(arrow * scale, 0), (0, middle * scale), (arrow * scale, height * scale)], 255
             ))
-            canvas.shape(x + arrow + 7, middle - 11, 22, 22, BACKGROUND, paint_icon)
-            canvas.text(x + arrow + 36, middle, str(count), 23, BACKGROUND, BOLD, anchor="lm")
+            canvas.shape(x + arrow + 7, middle - 11, 22, 22, color, paint_icon)
+            canvas.text(x + arrow + 36, middle, str(count), 23, TEXT, BOLD, anchor="lm")
             canvas.on_click((x, 0, x + width, height), lambda page=page: self.go(page))
             x += width
 
         if meeting is not None:
             minutes = format_countdown(meeting.start - now).removeprefix("in ")
             end = MARGIN + round(get_font(21, BOLD).getlength(minutes)) + 10
-            canvas.draw.rectangle((0, 0, end - 1, height), AMBER)
-            canvas.text(MARGIN, middle, minutes, 21, BACKGROUND, BOLD, anchor="lm")
-            canvas.shape(end, 0, arrow, height, AMBER, lambda draw, scale: draw.polygon(
+            canvas.draw.rectangle((0, 0, end - 1, height), DARK_AMBER)
+            canvas.text(MARGIN, middle, minutes, 21, TEXT, BOLD, anchor="lm")
+            canvas.shape(end, 0, arrow, height, DARK_AMBER, lambda draw, scale: draw.polygon(
                 [(0, 0), (arrow * scale, middle * scale), (0, height * scale)], 255
             ))
             left = end + arrow + 8
@@ -714,48 +734,124 @@ class Desk:
         return canvas
 
 
-async def run(panel: Panel, desk: Desk) -> None:
-    touches: asyncio.Queue[Click | Drag] = asyncio.Queue()
-    panel.on_click = touches.put_nowait
-    panel.on_drag = touches.put_nowait
-    # A click is about what was on screen at that time, which may not be the last thing we sent
-    pages: OrderedDict[int, Canvas | IdlePage] = OrderedDict()
+async def cancel(task: asyncio.Task | None) -> None:
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
-    shown = None
-    shown_page = None
-    sent_at = 0.0
-    while True:
-        page, options = desk.render()
-        encoded = await asyncio.to_thread(page.encode)
-        if (encoded, options) != shown:
-            sent_at = time.monotonic()
-            transition = desk.transition(shown_page, page)
-            image_id = await panel.show(encoded, transition=transition, **options)
-            shown = (encoded, options)
-            shown_page = page
-            pages[image_id] = page
-            if len(pages) > 8:
-                pages.popitem(last=False)
-            log.debug(
-                "sent %d bytes in %.0f ms%s", len(encoded.data), (time.monotonic() - sent_at) * 1000,
-                f", {transition.wipe.name} wipe of {transition.seconds} s" if transition is not None else "",
-            )
-        elif time.monotonic() - sent_at > KEEPALIVE_INTERVAL:
-            sent_at = time.monotonic()
-            await panel.keepalive()
 
+class PanelLoop:
+    """Keeps the panel up to date with the desk."""
+
+    def __init__(self, panel: Panel, desk: Desk):
+        self.panel = panel
+        self.desk = desk
+        self.touches: asyncio.Queue[Click | Drag | Pull] = asyncio.Queue()
+        # A click is about what was on screen at that time, which may not be the last thing we sent
+        self.pages: OrderedDict[int, Canvas | IdlePage] = OrderedDict()
+
+        # What's on screen
+        self.shown: tuple[EncodedImage, dict] | None = None
+        self.shown_page: Canvas | IdlePage | None = None
+        self.sent_at = 0.0
+        self.sending = False
+        self.interrupted = False
+
+        # The minimal view is sent before it's needed, so it can follow the finger when it's pulled down
+        self.ready: EncodedImage | None = None
+        self.ready_id = 0
+        self.preparing: asyncio.Task | None = None
+
+        panel.on_click = self.touches.put_nowait
+        panel.on_drag = self.touches.put_nowait
+        panel.on_pull = self.on_pull
+
+    def on_pull(self, pull: Pull) -> None:
+        if pull.opened and self.sending:
+            self.interrupted = True
+        self.touches.put_nowait(pull)
+
+    def add_page(self, image_id: int, page: Canvas | IdlePage) -> None:
+        self.pages[image_id] = page
+        if len(self.pages) > 16:
+            self.pages.popitem(last=False)
+
+    async def run(self) -> None:
         try:
-            touch = await asyncio.wait_for(touches.get(), 0.5)
-        except TimeoutError:
-            continue
-        log.debug("%s", touch)
-        page = pages.get(touch.image_id)
-        if isinstance(touch, Drag):
-            desk.drag(touch, page)
-            continue
-        desk.touch()
-        if page is not None:
-            page.click(touch.x, touch.y)
+            while True:
+                await self.update()
+                try:
+                    touch = await asyncio.wait_for(self.touches.get(), 0.5)
+                except TimeoutError:
+                    continue
+                log.debug("%s", touch)
+                self.handle(touch)
+        finally:
+            await cancel(self.preparing)
+
+    async def update(self) -> None:
+        page, options = self.desk.render()
+        encoded = await asyncio.to_thread(page.encode)
+        if (encoded, options) != self.shown:
+            await self.show(page, encoded, options)
+        elif time.monotonic() - self.sent_at > KEEPALIVE_INTERVAL:
+            self.sent_at = time.monotonic()
+            await self.panel.keepalive()
+
+        if self.preparing is not None and self.preparing.done():
+            task, self.preparing = self.preparing, None
+            task.result()
+        if options.get("pullable") and self.preparing is None and self.touches.empty():
+            page = self.desk.idle()
+            encoded = await asyncio.to_thread(page.encode)
+            if encoded != self.ready:
+                self.preparing = asyncio.create_task(self.prepare(page, encoded))
+
+    async def show(self, page: Canvas | IdlePage, encoded: EncodedImage, options: dict) -> None:
+        await cancel(self.preparing)  # This is more important
+        self.preparing = None
+
+        self.sent_at = time.monotonic()
+        transition = self.desk.transition(self.shown_page, page)
+        self.sending = True
+        try:
+            image_id = await self.panel.show(encoded, transition=transition, **options)
+        finally:
+            self.sending = False
+        self.shown = (encoded, options)
+        self.shown_page = page
+        self.add_page(image_id, page)
+        log.debug(
+            "sent %d bytes in %.0f ms%s", len(encoded.data), (time.monotonic() - self.sent_at) * 1000,
+            f", {transition.wipe.name} wipe of {transition.seconds} s" if transition is not None else "",
+        )
+
+    async def prepare(self, page: IdlePage, encoded: EncodedImage) -> None:
+        self.ready_id = await self.panel.set_pull_image(encoded, **IDLE_OPTIONS)
+        self.ready = encoded
+        self.add_page(self.ready_id, page)
+        log.debug("prepared %d bytes for pulling", len(encoded.data))
+
+    def handle(self, touch: Click | Drag | Pull) -> None:
+        page = self.pages.get(touch.image_id)
+        if isinstance(touch, Pull):
+            self.desk.pull(touch)
+            if touch.opened:
+                if touch.image_id == self.ready_id and self.ready is not None and not self.interrupted:
+                    self.shown = (self.ready, IDLE_OPTIONS)
+                    self.shown_page = page
+                else:
+                    # Not sure what's on screen, so send it again
+                    self.shown = None
+                    self.shown_page = None
+                self.interrupted = False
+                self.ready = None
+        elif isinstance(touch, Drag):
+            self.desk.drag(touch, page)
+        else:
+            self.desk.touch()
+            if page is not None:
+                page.click(touch.x, touch.y)
 
 
 def save_previews(desk: Desk, directory: Path) -> None:
@@ -816,7 +912,7 @@ async def main() -> None:
             log.info("looking for the panel")
             async with await Panel.connect(args.address) as panel:
                 log.info("connected")
-                await run(panel, desk)
+                await PanelLoop(panel, desk).run()
         except (PanelError, BleakError, TimeoutError, OSError) as e:
             log.warning("%s, trying again", e or type(e).__name__)
             await asyncio.sleep(1)

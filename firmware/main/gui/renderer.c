@@ -11,6 +11,7 @@
 
 #include "drivers/lcd_panel.h"
 #include "framebuffer.h"
+#include "pull.h"
 #include "scroll.h"
 
 #define TAG "renderer"
@@ -35,6 +36,8 @@
 
 /** The newest image that the render task didn't pick up yet */
 static _Atomic(image_t*) m_pending_image = NULL;
+/** Same, for the one that waits to be pulled */
+static _Atomic(image_t*) m_pending_pull_image = NULL;
 
 /** Protects everything about scrolling and touch, these are used by both the render and the touch task */
 static portMUX_TYPE m_touch_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -48,18 +51,29 @@ static bool m_moved_sideways;
 /** Set when the finger goes down, `m_click_valid` is false if there was no image there */
 static click_t m_click;
 static bool m_click_valid;
+static pull_t m_pull;
+/** The image that's ready to be pulled, 0 if that's not possible now */
+static uint8_t m_pull_id;
+/** Same, from when the finger went down */
+static uint8_t m_pulled_id;
+
+static atomic_uint m_open_count = 0;
 
 /** Changes on every new image or keepalive */
 static atomic_uint m_update_count = 0;
 
 void renderer_set_image(image_t* image) {
     // If the last one was never picked up it's stale by now, just drop it
-    image_free(atomic_exchange(&m_pending_image, image));
+    image_free(atomic_exchange(image->role == IMAGE_TO_PULL ? &m_pending_pull_image : &m_pending_image, image));
     renderer_keepalive();
 }
 
 void renderer_keepalive(void) {
     atomic_fetch_add(&m_update_count, 1);
+}
+
+unsigned renderer_get_open_count(void) {
+    return atomic_load(&m_open_count);
 }
 
 static double now_seconds(void) {
@@ -76,24 +90,42 @@ void renderer_touch(int x, int y) {
         int row = image_row_at(&m_shown_image, y, m_shown_scroll);
         m_click_valid = row >= 0 && x < m_shown_image.width;
         m_click = (click_t){ .image_id = m_shown_image.id, .x = x, .y = row };
-    } else if (abs(x - m_drag.start_x) > SCROLL_CLICK_MAX_MOVEMENT) {
-        m_moved_sideways = true;
+        if (m_pull_id != 0 && m_pull.state == PULL_NONE) {
+            m_pulled_id = m_pull_id;
+            pull_press(&m_pull, x, y, now);
+        }
+    } else {
+        if (abs(x - m_drag.start_x) > SCROLL_CLICK_MAX_MOVEMENT) {
+            m_moved_sideways = true;
+        }
+        pull_move(&m_pull, x, y, now);
     }
     m_drag.end_x = x;
     m_drag.end_y = y;
-    scroll_touch(&m_scroll, y, now);
+    if (m_pull.state != PULL_DRAGGING) {
+        scroll_touch(&m_scroll, y, now);
+    }
     taskEXIT_CRITICAL(&m_touch_lock);
 }
 
-bool renderer_release(click_t* click, drag_t* drag) {
+release_t renderer_release(click_t* click, drag_t* drag, uint8_t* pulled_id) {
     double now = now_seconds();
     taskENTER_CRITICAL(&m_touch_lock);
     bool is_click = scroll_release(&m_scroll, now) && m_click_valid && !m_moved_sideways;
     m_pressed = false;
     *click = m_click;
     *drag = m_drag;
+    *pulled_id = m_pulled_id;
+    release_t release = is_click ? RELEASE_CLICK : RELEASE_DRAG;
+    if (pull_release(&m_pull, now)) {
+        release = RELEASE_PULL_CLOSED;
+        if (m_pull.state == PULL_OPENED) {
+            release = RELEASE_PULL_OPENED;
+            atomic_fetch_add(&m_open_count, 1);
+        }
+    }
     taskEXIT_CRITICAL(&m_touch_lock);
-    return is_click;
+    return release;
 }
 
 static void draw_scrollbar(uint16_t* framebuffer, const image_t* image, int scroll) {
@@ -143,10 +175,15 @@ static void renderer_task(void* arg) {
 
     // The transition from the last image, if `from` is set
     image_transition_t transition = {0};
+    float transition_start_progress = 0;
     int64_t transition_start = 0;
     int64_t transition_duration = 0;
     /** Not blurred until this time */
     int64_t blur_after = 0;
+
+    image_t* pull_image = NULL;
+    // What's under the image that's being pulled, `from` is set only while that happens
+    image_transition_t pull_transition = { .type = TRANSITION_DOWN };
 
     unsigned update_count = 0;
     int64_t last_update = esp_timer_get_time();
@@ -161,7 +198,42 @@ static void renderer_task(void* arg) {
     int transition_frames = 0;
 
     for (;;) {
+        double now = now_seconds();
+        taskENTER_CRITICAL(&m_touch_lock);
+        pull_update(&m_pull, (float)(now - last_frame));
+        const pull_t pull = m_pull;
+        if (pull.state == PULL_OPENED) {
+            pull_reset(&m_pull);
+        }
+        taskEXIT_CRITICAL(&m_touch_lock);
+
+        bool pulling = pull.state == PULL_DRAGGING || pull.state == PULL_CLOSING;
+        if ((pulling || pull.state == PULL_OPENED) && pull_transition.from == NULL) {
+            // The page can take too long to decompress together with another image
+            pull_transition.from = image_from_framebuffer(framebuffers[!back]);
+        }
+        bool opened = false;
+        if (pull.state == PULL_OPENED && pull_image != NULL) {
+            // Continue as a regular transition
+            opened = true;
+            image_free(image);
+            image = pull_image;
+            pull_image = NULL;
+            image_free((image_t*)transition.from);
+            transition = pull_transition;
+            transition_start = esp_timer_get_time();
+            transition_start_progress = pull.edge / PULL_LENGTH;
+            transition_duration = 1 + pull_opening_time(&pull) * 1e6f;
+            blur_after = transition_start + transition_duration;
+            pull_transition.from = NULL;
+        }
+
         image_t* new_image = atomic_exchange(&m_pending_image, NULL);
+        if (new_image != NULL && new_image->open_count != atomic_load(&m_open_count)) {
+            // The computer didn't know yet that something else was opened
+            image_free(new_image);
+            new_image = NULL;
+        }
         bool new_view = new_image != NULL && (image == NULL || image->view != new_image->view);
         if (new_image != NULL) {
             bool animate = image != NULL &&
@@ -182,16 +254,43 @@ static void renderer_task(void* arg) {
                 }
                 transition.type = new_image->transition;
                 transition_start = esp_timer_get_time();
+                transition_start_progress = 0;
                 transition_duration = new_image->transition_duration * 1000LL;
                 blur_after = animate && !new_image->transition_blur ? transition_start + transition_duration : 0;
             }
             image_free(image);
             image = new_image;
         }
+        if (new_view) {
+            pulling = false; // That page is gone
+        }
+        if (!pulling) {
+            image_free((image_t*)pull_transition.from);
+            pull_transition.from = NULL;
+        }
 
-        double now = now_seconds();
+        // Only replace it while the finger is up, and don't let a pull start until that's done
         taskENTER_CRITICAL(&m_touch_lock);
-        if (new_image != NULL) {
+        bool can_replace = m_pull.state == PULL_NONE;
+        if (can_replace) {
+            m_pull_id = 0;
+        }
+        taskEXIT_CRITICAL(&m_touch_lock);
+        image_t* new_pull_image = can_replace ? atomic_exchange(&m_pending_pull_image, NULL) : NULL;
+        if (new_pull_image != NULL) {
+            image_free(pull_image);
+            pull_image = new_pull_image;
+        }
+
+        taskENTER_CRITICAL(&m_touch_lock);
+        if (new_view && m_pull.state != PULL_OPENED) {
+            pull_reset(&m_pull);
+        }
+        bool can_pull = pull_image != NULL && image != NULL && image->role == IMAGE_SHOW_PULLABLE &&
+            transition.from == NULL;
+        m_pull_id = can_pull ? pull_image->id : 0;
+        if (new_image != NULL || opened) {
+            new_view |= opened;
             scroll_set_max(&m_scroll, image_max_scroll(image), new_view);
             if (new_view) {
                 m_scroll.moved_time = now; // Show the scrollbar, as a hint that there is more
@@ -215,7 +314,8 @@ static void renderer_task(void* arg) {
         }
 
         if (transition.from != NULL) {
-            transition.progress = (float)(render_start - transition_start) / transition_duration;
+            transition.progress = transition_start_progress +
+                (1 - transition_start_progress) * (render_start - transition_start) / transition_duration;
             if (transition.progress >= 1) {
                 image_free((image_t*)transition.from);
                 transition.from = NULL;
@@ -224,8 +324,13 @@ static void renderer_task(void* arg) {
         int64_t blur_time = render_start - blur_after;
         int max_blur = blur_time < 0 ? 1 :
             blur_time < IMAGE_MAX_BLUR * BLUR_GROWTH_US ? 1 + blur_time / BLUR_GROWTH_US : IMAGE_MAX_BLUR;
-        image_render(image, framebuffers[back], scroll, render_start / 1000,
-            transition.from != NULL ? &transition : NULL, max_blur);
+        if (pulling && pull_transition.from != NULL) {
+            pull_transition.progress = pull.edge / PULL_LENGTH;
+            image_render(pull_image, framebuffers[back], 0, render_start / 1000, &pull_transition, 1);
+        } else {
+            image_render(image, framebuffers[back], scroll, render_start / 1000,
+                transition.from != NULL ? &transition : NULL, max_blur);
+        }
         if (image != NULL && show_scrollbar) {
             draw_scrollbar(framebuffers[back], image, scroll);
         }

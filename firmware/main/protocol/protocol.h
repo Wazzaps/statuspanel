@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 7
+#define PROTOCOL_VERSION 8
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -41,7 +41,7 @@
 #define SERVICE_UUID    PROTOCOL_UUID(0x01)
 #define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t, not encrypted
 #define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, HELLO, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
-#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT, CLICK and DRAG
+#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT, CLICK, DRAG and PULL
 
 enum {
     MSG_IMAGE_BEGIN  = 0x01,
@@ -54,6 +54,8 @@ enum {
     MSG_WELCOME      = 0x83,
     /** The panel was touched, but it wasn't a click. Sent when the finger is lifted, scrolling is already done */
     MSG_DRAG         = 0x84,
+    /** Sent instead of DRAG when an IMAGE_TO_PULL was pulled, once the finger is lifted */
+    MSG_PULL         = 0x85,
 };
 
 enum {
@@ -101,6 +103,18 @@ typedef struct __attribute__((packed)) {
     uint32_t max_image_size;
 } msg_welcome_t;
 
+/** What to do with an image once it's received */
+enum {
+    IMAGE_SHOW          = 0x00,
+    /** Show it, and allow to pull down the IMAGE_TO_PULL over it */
+    IMAGE_SHOW_PULLABLE = 0x01,
+    /**
+     * Keep it, in place of the last one like this. When it's pulled down from the top of the screen it follows
+     * the finger, and then it's shown as if it was sent without a transition. After that another one is needed.
+     */
+    IMAGE_TO_PULL       = 0x02,
+};
+
 /** How a new image replaces the last one. These are wipes with a soft edge, which is what moves */
 enum {
     TRANSITION_NONE  = 0x00,
@@ -113,6 +127,7 @@ typedef struct __attribute__((packed)) {
     uint8_t type;
     /** Not 0, that one stands for "no image" */
     uint8_t image_id;
+    uint8_t role;
     uint8_t format;
     uint16_t width;
     /** When it's taller than the screen it can be scrolled, the panel does that by itself */
@@ -202,3 +217,12 @@ typedef struct __attribute__((packed)) {
     uint16_t end_x;
     uint16_t end_y;
 } msg_drag_t;
+
+/** Any image that started to be sent before the panel opened this one is dropped, even if its result is OK */
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    /** Of the image that was pulled */
+    uint8_t image_id;
+    /** 1 if it's shown now, 0 if it went back up */
+    uint8_t opened;
+} msg_pull_t;
