@@ -3,6 +3,24 @@
 A 480x480 ESP32-S3 touch panel that shows images sent by a computer over BLE, and reports
 back where it was clicked.
 
+These are the screens of `client/desk_demo.py`, with made up data:
+
+| Art, when it isn't used | Main page | Meetings |
+|:---:|:---:|:---:|
+| <img src="docs/art.png" width="260" alt="Art, when it isn't used"> | <img src="docs/home.png" width="260" alt="Main page"> | <img src="docs/meetings.png" width="260" alt="Meetings"> |
+
+| Slack | Claude sessions | Answering a session |
+|:---:|:---:|:---:|
+| <img src="docs/slack.png" width="260" alt="Slack"> | <img src="docs/claude.png" width="260" alt="Claude sessions"> | <img src="docs/session.png" width="260" alt="Answering a session"> |
+
+| My pull requests | Reviews | Locked mode |
+|:---:|:---:|:---:|
+| <img src="docs/pull-requests.png" width="260" alt="My pull requests"> | <img src="docs/reviews.png" width="260" alt="Reviews"> | <img src="docs/locked.png" width="260" alt="Locked mode"> |
+
+The art is animated, and changes every hour:
+
+![All of the art scenes](docs/scenes.png)
+
 Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
 
     ./idf.sh flash            # build and flash, add `monitor` to see the logs
@@ -20,11 +38,11 @@ The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolc
   `client/desk_data.py`, replace that to show real things. Use `--preview DIR` to work on
   the design without a panel. The font is Nunito, see `client/fonts/OFL.txt` for its license.
 
-When it starts, and after a minute without a touch, the desk demo shows a calm scene from `client/art.py`, with a small
-statusline of what needs attention. A touch brings the rest back, and pulling down from the top of
-the main page opens it, following the finger. Swipe sideways to switch to another scene.
-With `--locked` there is only a lock screen and the art. The statusline is still there, but does nothing. Use `--scene NAME` and
-`--idle-after SECONDS` to try it.
+When it starts, and after a minute without a touch, the desk demo shows a calm scene from
+`client/art.py`, with a small statusline of what needs attention. A touch brings the rest back, and
+pulling down from the top of the main page opens it, following the finger. Swipe sideways to switch
+to another scene. Use `--scene NAME` and `--idle-after SECONDS` to try it. With `--locked` there is
+only a lock screen and the art. The statusline is still there, but does nothing.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
 It can also wipe gradually from one image to the next, see `transition` in `Panel.show()`.
