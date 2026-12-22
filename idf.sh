@@ -3,6 +3,7 @@
 #
 # ESP-IDF and its toolchain live entirely in ./.esp (gitignored) and are
 # downloaded the first time this script runs. Delete .esp to start over.
+# The only requirement is uv, which takes care of everything Python.
 #
 #   ./idf.sh build
 #   ./idf.sh flash monitor        # finds the board's serial port by itself
@@ -15,43 +16,51 @@ PYTHON_VERSION=3.12 # IDF 5.4 predates the python shipped by newer distros
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ESP_DIR="$ROOT/.esp"
-STAMP="$ESP_DIR/.installed-$IDF_VERSION-$IDF_TARGET_CHIP"
+TOOLS_STAMP="$ESP_DIR/.installed-$IDF_VERSION-$IDF_TARGET_CHIP"
 
 export IDF_PATH="$ESP_DIR/esp-idf-$IDF_VERSION"
 export IDF_TOOLS_PATH="$ESP_DIR/tools"
 export IDF_COMPONENT_CACHE_PATH="$ESP_DIR/component-cache"
-unset IDF_PYTHON_ENV_PATH # don't pick up some other activated IDF
+export IDF_PYTHON_ENV_PATH="$ESP_DIR/python-env-$IDF_VERSION-py$PYTHON_VERSION"
+export UV_PYTHON_INSTALL_DIR="$ESP_DIR/python"
+PYTHON="$IDF_PYTHON_ENV_PATH/bin/python"
 
-find_python() {
-    if command -v uv >/dev/null; then
-        export UV_PYTHON_INSTALL_DIR="$ESP_DIR/python"
-        uv python install --no-bin -q "$PYTHON_VERSION" >&2
-        uv python find --managed-python --no-project "$PYTHON_VERSION"
-    else
-        command -v python3
-    fi
+if ! command -v uv >/dev/null; then
+    echo "uv is required, see https://docs.astral.sh/uv/getting-started/installation/" >&2
+    exit 1
+fi
+
+clone_idf() {
+    rm -rf "$IDF_PATH" # left over from an interrupted clone
+    # No background maintenance, it would keep running after the clone is done
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false \
+        git clone --depth 1 --branch "$IDF_VERSION" \
+        --recurse-submodules --shallow-submodules --jobs 8 \
+        https://github.com/espressif/esp-idf.git "$IDF_PATH"
+    touch "$IDF_PATH/.clone-complete"
 }
 
-bootstrap() {
-    echo ">> Installing ESP-IDF $IDF_VERSION into $ESP_DIR (a few GB, first run only)" >&2
-    mkdir -p "$ESP_DIR"
+# Same as `idf_tools.py install-python-env`, but that one uses venv and pip
+install_python_env() {
+    local version="${IDF_VERSION#v}"
+    version="${version%.*}" # just major.minor
+    local constraints="espidf.constraints.v$version.txt"
 
-    if [[ ! -e "$IDF_PATH/.clone-complete" ]]; then
-        rm -rf "$IDF_PATH" # left over from an interrupted clone
-        # No background maintenance, it would keep running after the clone is done
-        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false \
-            git clone --depth 1 --branch "$IDF_VERSION" \
-            --recurse-submodules --shallow-submodules --jobs 8 \
-            https://github.com/espressif/esp-idf.git "$IDF_PATH"
-        touch "$IDF_PATH/.clone-complete"
-    fi
+    mkdir -p "$IDF_TOOLS_PATH"
+    # idf.py looks for it there as well
+    curl -fsSL --retry 3 -o "$IDF_TOOLS_PATH/$constraints" "https://dl.espressif.com/dl/esp-idf/$constraints"
 
-    local python
-    python="$(find_python)"
-    "$python" "$IDF_PATH/tools/idf_tools.py" install --targets "$IDF_TARGET_CHIP"
-    "$python" "$IDF_PATH/tools/idf_tools.py" install-python-env
+    uv venv --clear --no-project --managed-python --python "$PYTHON_VERSION" "$IDF_PYTHON_ENV_PATH"
+    uv pip install --python "$PYTHON" \
+        -r "$IDF_PATH/tools/requirements/requirements.core.txt" -c "$IDF_TOOLS_PATH/$constraints"
+    echo -n "$version" >"$IDF_PYTHON_ENV_PATH/idf_version.txt"
+    touch "$IDF_PYTHON_ENV_PATH/.complete"
+}
+
+install_tools() {
+    "$PYTHON" "$IDF_PATH/tools/idf_tools.py" install --targets "$IDF_TARGET_CHIP"
     rm -rf "$IDF_TOOLS_PATH/dist" # archives of what was just installed
-    touch "$STAMP"
+    touch "$TOOLS_STAMP"
 }
 
 # The board shows up as a CH340 (or native Espressif USB). Match on the USB
@@ -68,7 +77,12 @@ find_port() {
     done
 }
 
-[[ -e "$STAMP" ]] || bootstrap
+if [[ ! -e "$TOOLS_STAMP" ]]; then
+    echo ">> Installing ESP-IDF $IDF_VERSION into $ESP_DIR (a few GB, first run only)" >&2
+fi
+[[ -e "$IDF_PATH/.clone-complete" ]] || clone_idf
+[[ -e "$IDF_PYTHON_ENV_PATH/.complete" ]] || install_python_env
+[[ -e "$TOOLS_STAMP" ]] || install_tools
 
 if [[ -z "${ESPPORT:-}" ]]; then
     ESPPORT="$(find_port)"
@@ -88,7 +102,6 @@ if [[ -z "${ESPPORT:-}" ]]; then
 fi
 
 # Equivalent to sourcing export.sh, but that one hides failures
-PYTHON="$(echo "$IDF_TOOLS_PATH"/python_env/*/bin/python)"
 env_vars="$("$PYTHON" "$IDF_PATH/tools/idf_tools.py" export --format key-value)"
 while IFS='=' read -r key value; do
     [[ -n "$key" ]] && export "$key=${value//\$PATH/$PATH}"

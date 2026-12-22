@@ -3,8 +3,10 @@
 A 480x480 ESP32-S3 touch panel that shows images sent by a computer over BLE, and reports
 back where it was clicked.
 
+Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
+
     ./idf.sh flash            # build and flash, add `monitor` to see the logs
-    ./client/demo.py -v       # needs uv, keeps a small dashboard up to date
+    ./client/demo.py -v       # keeps a small dashboard up to date
 
 The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
 `.esp/`, about 4GB. Any other `idf.py` command works through it as well.
