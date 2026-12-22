@@ -38,6 +38,22 @@ void image_free(image_t* image) {
     }
 }
 
+image_t* image_from_framebuffer(const uint16_t* framebuffer) {
+    image_t* image = image_alloc(0);
+    uint16_t* pixels = heap_caps_malloc(LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    if (image == NULL || pixels == NULL) {
+        image_free(image);
+        heap_caps_free(pixels);
+        return NULL;
+    }
+    framebuffer_read(framebuffer, pixels);
+    image->format = FORMAT_BGR565;
+    image->width = LCD_WIDTH;
+    image->height = LCD_HEIGHT;
+    image->pixels = (uint8_t*)pixels;
+    return image;
+}
+
 bool image_parse(image_t* image) {
     size_t header_size = 0;
     if (image->format == FORMAT_INDEXED) {
@@ -197,64 +213,199 @@ static void make_palette(const indexed_header_t* header, int64_t time, uint16_t 
     }
 }
 
-void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time) {
-    static uint16_t palette[256];
-    const bool indexed = image != NULL && image->format == FORMAT_INDEXED;
-    if (indexed) {
-        make_palette(image->indexed_header, time, palette);
+/** Goes over the rows of an image that are on screen */
+typedef struct {
+    const image_t* image;
+    int scroll;
+    bool indexed;
+    uint16_t palette[256];
+    __attribute__((aligned(4))) uint16_t empty_row[LCD_WIDTH];
+    __attribute__((aligned(4))) uint16_t narrow_row[LCD_WIDTH];
+
+    /** Where the decompressor is at. There's only one, so only for a single image at a time */
+    size_t position;
+    bool started;
+    /** The data ended too early */
+    bool broken;
+} rows_t;
+
+/** Exactly one of these is set */
+typedef struct {
+    const uint16_t* pixels;
+    /** Has to be looked up in the palette */
+    const uint8_t* indexes;
+} row_t;
+
+static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t time) {
+    rows->image = image;
+    rows->scroll = scroll;
+    rows->indexed = image != NULL && image->format == FORMAT_INDEXED;
+    if (rows->indexed) {
+        make_palette(image->indexed_header, time, rows->palette);
+    }
+    uint16_t background = image != NULL ? image->background : EMPTY_COLOR;
+    fill(rows->empty_row, LCD_WIDTH, background);
+    fill(rows->narrow_row, LCD_WIDTH, background);
+    rows->position = 0;
+    rows->started = false;
+    rows->broken = false;
+}
+
+/** Get what's at the given row of the screen, only valid until the next call. Call it from top to bottom */
+static row_t rows_get(rows_t* rows, int y) {
+    const image_t* image = rows->image;
+    int image_row = image != NULL && !rows->broken ? image_row_at(image, y, rows->scroll) : -1;
+    if (image_row < 0) {
+        return (row_t){ .pixels = rows->empty_row };
     }
 
-    static __attribute__((aligned(4))) uint16_t empty_row[LCD_WIDTH];
-    static __attribute__((aligned(4))) uint16_t narrow_row[LCD_WIDTH];
-    uint16_t background = image != NULL ? image->background : EMPTY_COLOR;
-    fill(empty_row, LCD_WIDTH, background);
-    fill(narrow_row, LCD_WIDTH, background);
+    size_t row_size = image->width * bytes_per_pixel(image);
+    size_t visible_size = MIN(image->width, LCD_WIDTH) * bytes_per_pixel(image);
+    size_t row_position = image_row * row_size;
+    const uint8_t* row;
+    if (image->pixels != NULL) {
+        row = image->pixels + row_position;
+    } else {
+        // Consecutive rows follow each other, except for whatever is outside of the screen
+        bool ok = rows->started && row_position >= rows->position && row_position - rows->position < row_size
+            ? decompressor_read(&m_decompressor, NULL, row_position - rows->position)
+            : seek(image, row_position);
+        row = ok ? decompressor_get(&m_decompressor, visible_size) : NULL;
+        rows->position = row_position + visible_size;
+        rows->started = true;
+    }
+    if (row == NULL) {
+        rows->broken = true;
+        return (row_t){ .pixels = rows->empty_row };
+    }
+
+    if (image->width < LCD_WIDTH) {
+        if (rows->indexed) {
+            for (int x = 0; x < image->width; x++) {
+                rows->narrow_row[x] = rows->palette[row[x]];
+            }
+        } else {
+            memcpy(rows->narrow_row, row, visible_size);
+        }
+        return (row_t){ .pixels = rows->narrow_row };
+    }
+    return rows->indexed ? (row_t){ .indexes = row } : (row_t){ .pixels = (const uint16_t*)row };
+}
+
+static void put_part(const rows_t* rows, row_t row, int start, int end) {
+    if (row.indexes != NULL) {
+        framebuffer_put_indexed_part(row.indexes, rows->palette, start, end);
+    } else {
+        framebuffer_put_part(row.pixels, start, end);
+    }
+}
+
+/** The colors with 5 free bits above each, so that all three can be multiplied at once */
+static inline uint32_t widen(uint16_t color) {
+    return (color | (uint32_t)color << 16) & 0x07e0f81f;
+}
+
+/** How wide the edge of a transition is */
+#define TRANSITION_EDGE 64
+
+/** How much of the new image there is, out of 32, at some distance from where the transition started */
+static int transition_amount(int edge, int distance) {
+    int amount = (edge - distance) * 32 / TRANSITION_EDGE;
+    return MIN(MAX(amount, 0), 32);
+}
+
+/** The whole time of a transition is spent here, so the formats are constants and not checked for every pixel */
+static inline __attribute__((always_inline)) void blend_pixels(
+    const uint32_t* wide_palette_a, row_t a, bool a_indexed, const uint32_t* wide_palette_b, row_t b, bool b_indexed,
+    const uint8_t* amounts, int start, int end, uint16_t* out
+) {
+    for (int x = start; x < end; x++) {
+        uint32_t color_a = a_indexed ? wide_palette_a[a.indexes[x]] : widen(a.pixels[x]);
+        uint32_t color_b = b_indexed ? wide_palette_b[b.indexes[x]] : widen(b.pixels[x]);
+        // The differences can be negative and borrow from each other, but adding `a` cancels that
+        uint32_t mixed = (color_a + ((color_b - color_a) * amounts[x] >> 5)) & 0x07e0f81f;
+        out[x] = mixed | mixed >> 16;
+    }
+}
+
+/** Put a mix of both images, `amounts` is how much there is of `b` in every column, out of 32 */
+static void put_blended_part(
+    const uint32_t* wide_palette_a, row_t a, const uint32_t* wide_palette_b, row_t b,
+    const uint8_t* amounts, int start, int end
+) {
+    static __attribute__((aligned(4))) uint16_t blended[LCD_WIDTH];
+    if (a.indexes != NULL && b.indexes != NULL) {
+        blend_pixels(wide_palette_a, a, true, wide_palette_b, b, true, amounts, start, end, blended);
+    } else if (b.indexes != NULL) {
+        blend_pixels(wide_palette_a, a, false, wide_palette_b, b, true, amounts, start, end, blended);
+    } else if (a.indexes != NULL) {
+        blend_pixels(wide_palette_a, a, true, wide_palette_b, b, false, amounts, start, end, blended);
+    } else {
+        blend_pixels(wide_palette_a, a, false, wide_palette_b, b, false, amounts, start, end, blended);
+    }
+    framebuffer_put_part(blended, start, end);
+}
+
+static void render_transition(rows_t* to, const image_transition_t* transition, int64_t time) {
+    static rows_t from_rows;
+    static uint32_t wide_from[256];
+    static uint32_t wide_to[256];
+    static uint8_t amounts[LCD_WIDTH];
+    rows_t* from = &from_rows;
+    rows_init(from, transition->from, transition->from_scroll, time);
+    for (int i = 0; i < 256; i++) {
+        wide_from[i] = widen(from->palette[i]);
+        wide_to[i] = widen(to->palette[i]);
+    }
+
+    const bool down = transition->type == TRANSITION_DOWN;
+    const bool left = transition->type == TRANSITION_LEFT;
+    const int edge = transition->progress * ((down ? LCD_HEIGHT : LCD_WIDTH) + TRANSITION_EDGE);
+
+    if (down) {
+        for (int y = 0; y < LCD_HEIGHT; y++) {
+            int amount = transition_amount(edge, y);
+            if (amount == 32) {
+                put_part(to, rows_get(to, y), 0, LCD_WIDTH);
+            } else if (amount == 0) {
+                put_part(from, rows_get(from, y), 0, LCD_WIDTH);
+            } else {
+                memset(amounts, amount, sizeof(amounts));
+                put_blended_part(wide_from, rows_get(from, y), wide_to, rows_get(to, y), amounts, 0, LCD_WIDTH);
+            }
+            framebuffer_next_row();
+        }
+        return;
+    }
+
+    // Sideways, so every row is the same: one image, the edge, and then the other one
+    for (int x = 0; x < LCD_WIDTH; x++) {
+        amounts[x] = transition_amount(edge, left ? LCD_WIDTH - 1 - x : x);
+    }
+    int start = MAX(left ? LCD_WIDTH - edge : edge - TRANSITION_EDGE, 0) / 8 * 8;
+    int end = (MIN(left ? LCD_WIDTH - edge + TRANSITION_EDGE : edge, LCD_WIDTH) + 7) / 8 * 8;
+    for (int y = 0; y < LCD_HEIGHT; y++) {
+        row_t from_row = rows_get(from, y);
+        row_t to_row = rows_get(to, y);
+        put_part(left ? from : to, left ? from_row : to_row, 0, start);
+        put_blended_part(wide_from, from_row, wide_to, to_row, amounts, start, end);
+        put_part(left ? to : from, left ? to_row : from_row, end, LCD_WIDTH);
+        framebuffer_next_row();
+    }
+}
+
+void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time,
+    const image_transition_t* transition) {
+    static rows_t rows;
+    rows_init(&rows, image, scroll, time);
 
     framebuffer_begin(framebuffer);
-    size_t position = 0; // Where the decompressor is at
-    bool started = false;
-    bool broken = false; // The data ended too early
-    for (int y = 0; y < LCD_HEIGHT; y++) {
-        const void* row = NULL;
-        bool indexed_row = indexed;
-        int image_row = image != NULL && !broken ? image_row_at(image, y, scroll) : -1;
-        if (image_row >= 0) {
-            size_t row_size = image->width * bytes_per_pixel(image);
-            size_t visible_size = MIN(image->width, LCD_WIDTH) * bytes_per_pixel(image);
-            size_t row_position = image_row * row_size;
-
-            if (image->pixels != NULL) {
-                row = image->pixels + row_position;
-            } else {
-                // Consecutive rows follow each other, except for whatever is outside of the screen
-                bool ok = started && row_position >= position && row_position - position < row_size
-                    ? decompressor_read(&m_decompressor, NULL, row_position - position)
-                    : seek(image, row_position);
-                row = ok ? decompressor_get(&m_decompressor, visible_size) : NULL;
-                position = row_position + visible_size;
-                started = true;
-            }
-            broken = row == NULL;
-
-            if (row != NULL && image->width < LCD_WIDTH) {
-                if (indexed) {
-                    for (int x = 0; x < image->width; x++) {
-                        narrow_row[x] = palette[((const uint8_t*)row)[x]];
-                    }
-                } else {
-                    memcpy(narrow_row, row, visible_size);
-                }
-                row = narrow_row;
-                indexed_row = false;
-            }
-        }
-
-        if (row == NULL) {
-            framebuffer_put_row(empty_row);
-        } else if (indexed_row) {
-            framebuffer_put_indexed_row(row, palette);
-        } else {
-            framebuffer_put_row(row);
+    if (transition != NULL) {
+        render_transition(&rows, transition, time);
+    } else {
+        for (int y = 0; y < LCD_HEIGHT; y++) {
+            put_part(&rows, rows_get(&rows, y), 0, LCD_WIDTH);
+            framebuffer_next_row();
         }
     }
     framebuffer_end();

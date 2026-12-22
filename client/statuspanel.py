@@ -12,6 +12,7 @@ import os
 import struct
 import zlib
 from collections.abc import Callable
+from enum import IntEnum
 from pathlib import Path
 from typing import NamedTuple
 
@@ -27,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -38,7 +39,7 @@ HELLO = struct.Struct("<B16s32s")  # type, nonce, proof
 WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
-IMAGE_BEGIN = struct.Struct("<BBBHHHBHII")
+IMAGE_BEGIN = struct.Struct("<BBBHHHBHBHII")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
@@ -127,6 +128,21 @@ class Click(NamedTuple):
     """In the image, so it doesn't matter how far it was scrolled"""
     image_id: int
     """What `show` returned for the image that was on screen when clicked"""
+
+
+class Wipe(IntEnum):
+    """Which way the edge between the old image and the new one moves."""
+
+    DOWN = 1
+    LEFT = 2
+    RIGHT = 3
+
+
+class Transition(NamedTuple):
+    """Replaces the last image gradually."""
+
+    wipe: Wipe
+    seconds: float
 
 
 class Drag(NamedTuple):
@@ -276,12 +292,16 @@ class Panel:
         view: int = 0,
         header_height: int = 0,
         background: str = "black",
+        transition: Transition | None = None,
     ) -> int:
         """Show an image, returns its id once it is fully received by the panel.
 
         An image that's taller than the screen can be scrolled, except for the top `header_height`
         rows. The panel takes care of it, and only goes back to the top when `view` (0-255) changes.
         `background` is for what the image doesn't cover, like when scrolling past the end.
+
+        This doesn't wait for the `transition` to end. An image without one that's sent in the middle
+        doesn't stop it if `view` is the same, and otherwise it's shown right away.
         """
         if isinstance(image, Image.Image):
             image = await asyncio.to_thread(encode_image, image)
@@ -292,7 +312,7 @@ class Panel:
         async with self._send_lock:
             for _ in range(SEND_ATTEMPTS):
                 image_id = next(self._ids)
-                result = await self._send(image_id, image, view, header_height, encode_color(background))
+                result = await self._send(image_id, image, view, header_height, encode_color(background), transition)
                 if result == RESULT_OK:
                     return image_id
                 if result not in RETRYABLE_RESULTS:
@@ -306,7 +326,15 @@ class Panel:
         """
         await self._write(bytes([MSG_KEEPALIVE]), response=True)
 
-    async def _send(self, image_id: int, image: EncodedImage, view: int, header_height: int, background: int) -> int:
+    async def _send(
+        self,
+        image_id: int,
+        image: EncodedImage,
+        view: int,
+        header_height: int,
+        background: int,
+        transition: Transition | None,
+    ) -> int:
         data = image.data
         chunk_size = self._max_message_size - IMAGE_DATA.size
 
@@ -322,6 +350,8 @@ class Panel:
                 header_height,
                 view,
                 background,
+                transition.wipe if transition is not None else 0,
+                round(transition.seconds * 1000) if transition is not None else 0,
                 len(data),
                 zlib.crc32(data),
             )

@@ -136,6 +136,12 @@ static void renderer_task(void* arg) {
     int back = 1;
 
     image_t* image = NULL;
+    int scroll = 0;
+
+    // The transition from the last image, if `from` is set
+    image_transition_t transition = {0};
+    int64_t transition_start = 0;
+    int64_t transition_duration = 0;
 
     unsigned update_count = 0;
     int64_t last_update = esp_timer_get_time();
@@ -146,11 +152,33 @@ static void renderer_task(void* arg) {
     int64_t stats_start = esp_timer_get_time();
     int64_t render_time = 0;
     int frames = 0;
+    int64_t transition_time = 0;
+    int transition_frames = 0;
 
     for (;;) {
         image_t* new_image = atomic_exchange(&m_pending_image, NULL);
         bool new_view = new_image != NULL && (image == NULL || image->view != new_image->view);
         if (new_image != NULL) {
+            bool animate = image != NULL &&
+                new_image->transition != TRANSITION_NONE && new_image->transition_duration > 0;
+            if (animate || new_view) {
+                bool in_transition = transition.from != NULL;
+                image_free((image_t*)transition.from);
+                transition.from = NULL;
+                if (animate && !in_transition && image->pixels != NULL) {
+                    // Can still be animated while it's replaced
+                    transition.from = image;
+                    transition.from_scroll = scroll;
+                    image = NULL;
+                } else if (animate) {
+                    // Decompressing two images is too slow, so start from what's on screen now
+                    transition.from = image_from_framebuffer(framebuffers[!back]);
+                    transition.from_scroll = 0;
+                }
+                transition.type = new_image->transition;
+                transition_start = esp_timer_get_time();
+                transition_duration = new_image->transition_duration * 1000LL;
+            }
             image_free(image);
             image = new_image;
         }
@@ -163,7 +191,7 @@ static void renderer_task(void* arg) {
                 m_scroll.moved_time = now; // Show the scrollbar, as a hint that there is more
             }
         }
-        int scroll = scroll_update(&m_scroll, now, (float)(now - last_frame));
+        scroll = scroll_update(&m_scroll, now, (float)(now - last_frame));
         bool show_scrollbar = now - m_scroll.moved_time < SCROLLBAR_SECONDS;
         taskEXIT_CRITICAL(&m_touch_lock);
         last_frame = now;
@@ -180,7 +208,15 @@ static void renderer_task(void* arg) {
             ESP_LOGI(TAG, "%s", outdated ? "no updates, image is outdated" : "image is up to date again");
         }
 
-        image_render(image, framebuffers[back], scroll, render_start / 1000);
+        if (transition.from != NULL) {
+            transition.progress = (float)(render_start - transition_start) / transition_duration;
+            if (transition.progress >= 1) {
+                image_free((image_t*)transition.from);
+                transition.from = NULL;
+            }
+        }
+        image_render(image, framebuffers[back], scroll, render_start / 1000,
+            transition.from != NULL ? &transition : NULL);
         if (image != NULL && show_scrollbar) {
             draw_scrollbar(framebuffers[back], image, scroll);
         }
@@ -188,8 +224,18 @@ static void renderer_task(void* arg) {
             framebuffer_fill_rect(framebuffers[back],
                 LCD_WIDTH - OUTDATED_WIDTH, 0, OUTDATED_WIDTH, OUTDATED_HEIGHT, OUTDATED_COLOR);
         }
-        render_time += esp_timer_get_time() - render_start;
+        int64_t frame_time = esp_timer_get_time() - render_start;
+        render_time += frame_time;
         frames++;
+        if (transition.from != NULL) {
+            transition_time += frame_time;
+            transition_frames++;
+        } else if (transition_frames > 0) {
+            ESP_LOGI(TAG, "transition took %.2f s, %d frames, %.1f ms per render",
+                (render_start - transition_start) / 1e6, transition_frames, transition_time / 1e3 / transition_frames);
+            transition_time = 0;
+            transition_frames = 0;
+        }
 
         // Since this is one of the panel's own framebuffers it's not copied, just queued to
         // be displayed next. The other one is still in use until the current frame ends.

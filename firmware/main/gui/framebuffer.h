@@ -11,17 +11,26 @@
 /** Call once, from the task that is going to draw */
 void framebuffer_init(void);
 
-/** Start drawing. After this put exactly LCD_HEIGHT rows, then call `framebuffer_end` */
+/** Start drawing from the top row. Fill exactly LCD_HEIGHT rows, then call `framebuffer_end` */
 void framebuffer_begin(uint16_t* framebuffer);
 
-/** Put the next row of LCD_WIDTH pixels, from top to bottom. Must be aligned to 4 bytes */
-void framebuffer_put_row(const uint16_t* row);
+/**
+ * Fill the current row from column `start` until before `end`, which must be multiples of 8. `row` has
+ * all of the LCD_WIDTH pixels, and must be aligned to 4 bytes.
+ */
+void framebuffer_put_part(const uint16_t* row, int start, int end);
 
 /** Same, but with 8 bits per pixel which are looked up in a palette of 256 colors */
-void framebuffer_put_indexed_row(const uint8_t* row, const uint16_t* palette);
+void framebuffer_put_indexed_part(const uint8_t* row, const uint16_t* palette, int start, int end);
+
+/** Continue to the row below. The current one must be full */
+void framebuffer_next_row(void);
 
 /** Wait until everything is really in the framebuffer */
 void framebuffer_end(void);
+
+/** Copy a finished framebuffer to an image of the same size */
+void framebuffer_read(const uint16_t* framebuffer, uint16_t* pixels);
 
 /**
  * Draw a rectangle on top of a finished framebuffer, so after `framebuffer_end`.

@@ -26,6 +26,7 @@ the main page starts it right away. Swipe sideways to switch to another scene. U
 `--idle-after SECONDS` to try it.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
+It can also wipe gradually from one image to the next, see `transition` in `Panel.show()`.
 
 Images taller than the screen can be scrolled, optionally with a header that stays in place.
 The panel does that by itself, and clicks are always reported by their position in the image.

@@ -22,6 +22,8 @@ typedef struct image {
     uint16_t height;
     uint16_t header_height;
     uint16_t background;
+    uint8_t transition;
+    uint16_t transition_duration;
 
     /** For starting from the middle of the image, when it's scrolled */
     decompressor_checkpoint_t* checkpoints;
@@ -44,6 +46,9 @@ image_t* image_alloc(size_t size);
 
 void image_free(image_t* image);
 
+/** Make an image out of what's in a framebuffer, NULL when out of memory */
+image_t* image_from_framebuffer(const uint16_t* framebuffer);
+
 /** Call once all of the fields and the data are set. Returns false if the data is invalid */
 bool image_parse(image_t* image);
 
@@ -55,6 +60,16 @@ bool image_parse(image_t* image);
  */
 bool image_prepare(image_t* image);
 
+/** One image replacing another, see TRANSITION_* in protocol.h */
+typedef struct {
+    /** The old image, must have `pixels` */
+    const image_t* from;
+    int from_scroll;
+    uint8_t type;
+    /** From 0 to 1 */
+    float progress;
+} image_transition_t;
+
 /** How far the image can be scrolled, 0 if it fits on the screen */
 int image_max_scroll(const image_t* image);
 
@@ -64,6 +79,7 @@ int image_row_at(const image_t* image, int screen_y, int scroll);
 /**
  * Draw the image, scrolled down by the given number of rows, which may be out of range. The time is
  * for the animation, in milliseconds. An image that's narrower than the screen is put on the left.
- * Without an image (NULL) the screen is just cleared.
+ * Without an image (NULL) the screen is just cleared. The transition is NULL when there is none.
  */
-void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time);
+void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time,
+    const image_transition_t* transition);

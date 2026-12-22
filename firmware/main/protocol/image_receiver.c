@@ -42,7 +42,7 @@ static void handle_begin(const uint8_t* message, size_t size) {
         (begin.format != FORMAT_BGR565 && begin.format != FORMAT_INDEXED) ||
         begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
         (uint32_t)begin.width * begin.height > MAX_IMAGE_PIXELS ||
-        begin.header_height > LCD_HEIGHT || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
+        begin.header_height > LCD_HEIGHT || begin.transition > TRANSITION_RIGHT || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
         send_result(begin.image_id, RESULT_BAD_REQUEST);
         return;
     }
@@ -59,6 +59,8 @@ static void handle_begin(const uint8_t* message, size_t size) {
     m_image->header_height = begin.header_height;
     m_image->view = begin.view;
     m_image->background = begin.background;
+    m_image->transition = begin.transition;
+    m_image->transition_duration = begin.transition_duration;
     m_expected_crc = begin.crc;
     m_received = 0;
 }

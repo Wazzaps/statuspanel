@@ -28,7 +28,7 @@ import art
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
-from statuspanel import Click, Drag, EncodedImage, IndexedImage, Panel, PanelError, encode_image
+from statuspanel import Click, Drag, EncodedImage, IndexedImage, Panel, PanelError, Transition, Wipe, encode_image
 
 log = logging.getLogger("desk")
 
@@ -55,6 +55,10 @@ KEEPALIVE_INTERVAL = 10
 TOAST_TIME = 2.5
 
 MIN_SWIPE = SIZE / 6
+
+TRANSITION_TIME = 5
+SWIPE_TRANSITION_TIME = 1.5
+PULL_DOWN_TRANSITION_TIME = 0.4
 
 IDLE_AFTER = 60
 IDLE_VIEW = 255  # The rest are for pages
@@ -244,6 +248,7 @@ class IdlePage:
 
     def __init__(self, scene: IndexedImage, text: Image.Image, statusline: Canvas | None):
         """`text` is a mask with the size of the screen."""
+        self.scene = scene
         self.statusline = statusline
         height = SIZE if statusline is None else SIZE - STATUSLINE_HEIGHT
         text_level = np.digitize(np.asarray(text), (64, 192))
@@ -322,6 +327,7 @@ class Desk:
         self.open_url = open_url
         self.idle_after = idle_after
         self.scene = scene
+        self._manual_transition: Transition | None = None  # Set when the next change of the art comes from a swipe
         self.scene_offset = 0  # From swiping, the art still changes every hour
         self._last_touch = time.monotonic()
         self.page = self.home
@@ -349,6 +355,7 @@ class Desk:
         right, down = drag.end_x - drag.start_x, drag.end_y - drag.start_y
         if isinstance(page, IdlePage) and abs(right) > MIN_SWIPE and abs(right) > abs(down):
             self.scene_offset += 1 if right < 0 else -1
+            self._manual_transition = Transition(Wipe.LEFT if right < 0 else Wipe.RIGHT, SWIPE_TRANSITION_TIME)
             return  # Without waking up
 
         self.touch()
@@ -357,6 +364,18 @@ class Desk:
             and drag.start_y < SIZE / 4 and down > MIN_SWIPE and down > abs(right)
         ):
             self._last_touch = -float("inf")
+            self._manual_transition = Transition(Wipe.DOWN, PULL_DOWN_TRANSITION_TIME)
+
+    def transition(self, last: Canvas | IdlePage | None, page: Canvas | IdlePage) -> Transition | None:
+        """How to replace the last page. Only the art is slow, anything else should react right away."""
+        if last is None or not isinstance(page, IdlePage):
+            return None
+        if isinstance(last, IdlePage) and last.scene is page.scene:
+            return None
+        manual, self._manual_transition = self._manual_transition, None
+        if manual is not None:
+            return manual
+        return Transition(Wipe.LEFT if isinstance(last, IdlePage) else Wipe.DOWN, TRANSITION_TIME)
 
     def render(self) -> tuple[Canvas | IdlePage, dict]:
         """Returns the page, and how to show it."""
@@ -694,18 +713,24 @@ async def run(panel: Panel, desk: Desk) -> None:
     pages: OrderedDict[int, Canvas | IdlePage] = OrderedDict()
 
     shown = None
+    shown_page = None
     sent_at = 0.0
     while True:
         page, options = desk.render()
         encoded = await asyncio.to_thread(page.encode)
         if (encoded, options) != shown:
             sent_at = time.monotonic()
-            image_id = await panel.show(encoded, **options)
+            transition = desk.transition(shown_page, page)
+            image_id = await panel.show(encoded, transition=transition, **options)
             shown = (encoded, options)
+            shown_page = page
             pages[image_id] = page
             if len(pages) > 8:
                 pages.popitem(last=False)
-            log.debug("sent %d bytes in %.0f ms", len(encoded.data), (time.monotonic() - sent_at) * 1000)
+            log.debug(
+                "sent %d bytes in %.0f ms%s", len(encoded.data), (time.monotonic() - sent_at) * 1000,
+                f", {transition.wipe.name} wipe of {transition.seconds} s" if transition is not None else "",
+            )
         elif time.monotonic() - sent_at > KEEPALIVE_INTERVAL:
             sent_at = time.monotonic()
             await panel.keepalive()

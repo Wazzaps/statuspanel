@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 4
+#define PROTOCOL_VERSION 5
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -101,6 +101,14 @@ typedef struct __attribute__((packed)) {
     uint32_t max_image_size;
 } msg_welcome_t;
 
+/** How a new image replaces the last one. These are wipes with a soft edge, which is what moves */
+enum {
+    TRANSITION_NONE  = 0x00,
+    TRANSITION_DOWN  = 0x01,
+    TRANSITION_LEFT  = 0x02,
+    TRANSITION_RIGHT = 0x03,
+};
+
 typedef struct __attribute__((packed)) {
     uint8_t type;
     /** Not 0, that one stands for "no image" */
@@ -118,6 +126,12 @@ typedef struct __attribute__((packed)) {
     uint8_t view;
     /** Color for the parts of the screen that the image doesn't cover, same format as the pixels */
     uint16_t background;
+    /**
+     * The duration is in milliseconds. If another image comes before the end: one without a transition
+     * and with the same view just takes the place of the new image, with another view it's shown right away.
+     */
+    uint8_t transition;
+    uint16_t transition_duration;
     /** Size of the compressed data, and its CRC32 (the zlib one) */
     uint32_t size;
     uint32_t crc;
