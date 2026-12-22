@@ -504,13 +504,14 @@ static void render_transition(rows_t* to, const image_transition_t* transition, 
         wide_to[i] = widen(to->palette[i]);
     }
 
-    const bool down = transition->type == TRANSITION_DOWN;
+    const bool up = transition->type == TRANSITION_UP;
+    const bool vertical = up || transition->type == TRANSITION_DOWN;
     const bool left = transition->type == TRANSITION_LEFT;
-    const int edge = transition->progress * ((down ? LCD_HEIGHT : LCD_WIDTH) + IMAGE_TRANSITION_EDGE);
+    const int edge = transition->progress * ((vertical ? LCD_HEIGHT : LCD_WIDTH) + IMAGE_TRANSITION_EDGE);
 
-    if (down) {
+    if (vertical) {
         for (int y = 0; y < LCD_HEIGHT; y++) {
-            int amount = transition_amount(edge, y);
+            int amount = transition_amount(edge, up ? LCD_HEIGHT - 1 - y : y);
             if (amount == 32) {
                 put_part(to, rows_get(to, y), 0, LCD_WIDTH);
             } else if (amount == 0) {

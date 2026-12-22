@@ -28,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -151,6 +151,7 @@ class Wipe(IntEnum):
     DOWN = 1
     LEFT = 2
     RIGHT = 3
+    UP = 4
 
 
 class Transition(NamedTuple):

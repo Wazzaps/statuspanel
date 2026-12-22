@@ -42,7 +42,7 @@ static void handle_begin(const uint8_t* message, size_t size) {
         (begin.format != FORMAT_BGR565 && begin.format != FORMAT_INDEXED) ||
         begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
         (uint32_t)begin.width * begin.height > MAX_IMAGE_PIXELS ||
-        begin.header_height > LCD_HEIGHT || begin.transition > TRANSITION_RIGHT || begin.role > IMAGE_TO_PULL || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
+        begin.header_height > LCD_HEIGHT || begin.transition > TRANSITION_UP || begin.role > IMAGE_TO_PULL || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
         send_result(begin.image_id, RESULT_BAD_REQUEST);
         return;
     }

@@ -68,6 +68,7 @@ MIN_SWIPE = SIZE / 6
 TRANSITION_TIME = 5
 SWIPE_TRANSITION_TIME = 1.5
 PULL_DOWN_TRANSITION_TIME = 0.4
+PAGE_TRANSITION_TIME = 0.15
 
 IDLE_AFTER = 60
 IDLE_VIEW = 255  # The rest are for pages
@@ -349,12 +350,14 @@ class Desk:
         self._last_touch = -float("inf")  # Start with the minimal view
         self.page = self.home
         self.view = 0
+        self._page_wipe = Wipe.LEFT  # How the current page was opened
         self.header_height = 0
         self._toast = ""
         self._toast_until = 0.0
 
-    def go(self, page: Callable[[], Canvas]) -> None:
+    def go(self, page: Callable[[], Canvas], wipe: Wipe = Wipe.LEFT) -> None:
         self.page = page
+        self._page_wipe = wipe
         self.view = (self.view + 1) % IDLE_VIEW  # Makes the panel scroll back to the top
 
     def open_on_pc(self, url: str) -> None:
@@ -392,10 +395,15 @@ class Desk:
         if pull.opened:
             self._last_touch = -float("inf")
 
-    def transition(self, last: Canvas | IdlePage | None, page: Canvas | IdlePage) -> Transition | None:
-        """How to replace the last page. Only the art is slow, anything else should react right away."""
-        if last is None or not isinstance(page, IdlePage):
+    def transition(self, last: Canvas | IdlePage | None, page: Canvas | IdlePage, new_view: bool) -> Transition | None:
+        """How to replace the last page. Only the art is slow, anything else should react quickly."""
+        if last is None:
             return None
+        if isinstance(page, Canvas):
+            if not new_view:
+                return None  # Just an update
+            wipe = Wipe.UP if isinstance(last, IdlePage) else self._page_wipe
+            return Transition(wipe, PAGE_TRANSITION_TIME, blur=False)
         if isinstance(last, IdlePage) and last.scene is page.scene:
             return None
         manual, self._manual_transition = self._manual_transition, None
@@ -582,7 +590,7 @@ class Desk:
         canvas = Canvas(max(SIZE, HEADER_HEIGHT + height + MARGIN))
         self.header_height = HEADER_HEIGHT
         # The entire header is the back button, so there's no need to aim
-        canvas.on_click((0, 0, SIZE, HEADER_HEIGHT), lambda: self.go(back or self.home))
+        canvas.on_click((0, 0, SIZE, HEADER_HEIGHT), lambda: self.go(back or self.home, Wipe.RIGHT))
         canvas.draw.line([(34, 26), (22, 38), (34, 50)], AMBER, 5, joint="curve")
         toast = time.monotonic() < self._toast_until
         canvas.text(56, 48, self._toast if toast else title, 28, AMBER if toast else TEXT, BOLD, max_width=SIZE - 72)
@@ -812,7 +820,9 @@ class PanelLoop:
         self.preparing = None
 
         self.sent_at = time.monotonic()
-        transition = self.desk.transition(self.shown_page, page)
+        transition = self.desk.transition(
+            self.shown_page, page, self.shown is None or self.shown[1]["view"] != options["view"]
+        )
         self.sending = True
         try:
             image_id = await self.panel.show(encoded, transition=transition, **options)

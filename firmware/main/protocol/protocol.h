@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 8
+#define PROTOCOL_VERSION 9
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -121,6 +121,7 @@ enum {
     TRANSITION_DOWN  = 0x01,
     TRANSITION_LEFT  = 0x02,
     TRANSITION_RIGHT = 0x03,
+    TRANSITION_UP    = 0x04,
 };
 
 typedef struct __attribute__((packed)) {
