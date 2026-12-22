@@ -150,7 +150,7 @@ class Canvas:
         left, top, right, bottom = box
         self.image.paste(color, (left, top), rounded_mask(right - left, bottom - top, radius))
 
-    def shape(self, x: int, y: int, width: int, height: int, color: str, paint: Callable[[ImageDraw.ImageDraw, int], None]) -> None:
+    def shape(self, x: int, y: int, width: int, height: int, color: str, paint: Callable[[ImageDraw.ImageDraw, float], None]) -> None:
         """Draw anything with smooth edges, `paint` gets something to draw on and the scale of the coordinates."""
         scale = 4
         mask = Image.new("L", (width * scale, height * scale))
@@ -230,21 +230,21 @@ def draw_weather_icon(canvas: Canvas, x: int, y: int, condition: str) -> None:
         canvas.shape(x, y, 64, 56, BLUE, drops)
 
 
-# Icons for the statusline, all are 22x22
+# Icons for the statusline, all are 22x22 when the scale is 1
 
 
-def paint_chat_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+def paint_chat_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
     draw.rounded_rectangle([v * scale for v in (1, 2, 21, 16)], 5 * scale, 255)
     draw.polygon([v * scale for v in (5, 14, 5, 21, 12, 15)], 255)
 
 
-def paint_spark_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+def paint_spark_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
     for i in range(4):
         x, y = np.cos(i * np.pi / 4) * 9.5, np.sin(i * np.pi / 4) * 9.5
         draw.line([v * scale for v in (11 - x, 11 - y, 11 + x, 11 + y)], 255, round(2.8 * scale))
 
 
-def paint_pull_request_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+def paint_pull_request_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
     for x, y in ((5, 4.5), (5, 17.5), (17, 17.5)):
         draw.ellipse([v * scale for v in (x - 3.8, y - 3.8, x + 3.8, y + 3.8)], 255)
         draw.ellipse([v * scale for v in (x - 1.4, y - 1.4, x + 1.4, y + 1.4)], 0)
@@ -469,7 +469,8 @@ class Desk:
         canvas = Canvas(height)
 
         # The counts are on the right side, so go backwards and let every one cover the start of the next
-        widths = [arrow + 48 + round(get_font(23, BOLD).getlength(str(count[0]))) for count in counts]
+        icon, font_size = 18, 21
+        widths = [arrow + icon + 16 + round(get_font(font_size, BOLD).getlength(str(count[0]))) for count in counts]
         x = left_end = SIZE - sum(widths)
         if meeting is not None:
             # Everything up to the counts, including what's behind the first arrow
@@ -479,20 +480,23 @@ class Desk:
             canvas.shape(x, 0, arrow, height, background, lambda draw, scale: draw.polygon(
                 [(arrow * scale, 0), (0, middle * scale), (arrow * scale, height * scale)], 255
             ))
-            canvas.shape(x + arrow + 7, middle - 11, 22, 22, color, paint_icon)
-            canvas.text(x + arrow + 36, middle, str(count), 23, TEXT, BOLD, anchor="lm")
+            canvas.shape(
+                x + arrow + 4, middle - icon // 2, icon, icon, color,
+                lambda draw, scale: paint_icon(draw, scale * icon / 22),
+            )
+            canvas.text(x + arrow + 4 + icon + 6, middle, str(count), font_size, TEXT, BOLD, anchor="lm")
             canvas.on_click((x, 0, x + width, height), lambda page=page: self.go(page))
             x += width
 
         if meeting is not None:
-            minutes = format_countdown(meeting.start - now).removeprefix("in ")
-            end = MARGIN + round(get_font(21, BOLD).getlength(minutes)) + 10
+            minutes = format_countdown(meeting.start - now).removeprefix("in ").replace(" min", "m")
+            end = MARGIN + round(get_font(21, BOLD).getlength(minutes)) + 6
             canvas.draw.rectangle((0, 0, end - 1, height), DARK_AMBER)
             canvas.text(MARGIN, middle, minutes, 21, TEXT, BOLD, anchor="lm")
             canvas.shape(end, 0, arrow, height, DARK_AMBER, lambda draw, scale: draw.polygon(
                 [(0, 0), (arrow * scale, middle * scale), (0, height * scale)], 255
             ))
-            left = end + arrow + 8
+            left = end + arrow + 6
             canvas.text(left, middle, meeting.title, 20, TEXT, SEMIBOLD, anchor="lm", max_width=left_end - 2 - left)
             canvas.on_click((0, 0, left_end, height), lambda: self.go(self.meetings))
         if self.locked:
