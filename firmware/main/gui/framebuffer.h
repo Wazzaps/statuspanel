@@ -17,6 +17,9 @@ void framebuffer_begin(uint16_t* framebuffer);
 /** Put the next row of LCD_WIDTH pixels, from top to bottom. Must be aligned to 4 bytes */
 void framebuffer_put_row(const uint16_t* row);
 
+/** Same, but with 8 bits per pixel which are looked up in a palette of 256 colors */
+void framebuffer_put_indexed_row(const uint8_t* row, const uint16_t* palette);
+
 /** Wait until everything is really in the framebuffer */
 void framebuffer_end(void);
 

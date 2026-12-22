@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 3
+#define PROTOCOL_VERSION 4
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -41,7 +41,7 @@
 #define SERVICE_UUID    PROTOCOL_UUID(0x01)
 #define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t, not encrypted
 #define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, HELLO, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
-#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT and CLICK
+#define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT, CLICK and DRAG
 
 enum {
     MSG_IMAGE_BEGIN  = 0x01,
@@ -52,11 +52,18 @@ enum {
     MSG_IMAGE_RESULT = 0x81,
     MSG_CLICK        = 0x82,
     MSG_WELCOME      = 0x83,
+    /** The panel was touched, but it wasn't a click. Sent when the finger is lifted, scrolling is already done */
+    MSG_DRAG         = 0x84,
 };
 
 enum {
-    /** Window size of 10 bits, lookahead of 9 bits. Must match decompressor.h */
-    FORMAT_BGR565_HEATSHRINK_10_9 = 0x01,
+    // Both are compressed by heatshrink with a window size of 10 bits and
+    // a lookahead of 9 bits, which must match decompressor.h
+
+    /** 16 bits per pixel, blue in the top 5 bits, green in the middle 6 and red in the low 5 */
+    FORMAT_BGR565  = 0x01,
+    /** 8 bits per pixel. Before the compressed data there's an indexed_header_t and then its cycles */
+    FORMAT_INDEXED = 0x02,
 };
 
 enum {
@@ -116,6 +123,25 @@ typedef struct __attribute__((packed)) {
     uint32_t crc;
 } msg_image_begin_t;
 
+/**
+ * Animates a part of the palette: over the period every color moves through all of the entries and
+ * back to its own, with smooth steps in between. The panel does that by itself, and the position
+ * only depends on its clock, so sending another image with the same cycle doesn't make it jump.
+ */
+typedef struct __attribute__((packed)) {
+    uint8_t start;
+    uint8_t count;
+    /** In milliseconds. Colors go to higher entries, or to lower ones if it's negative */
+    int32_t period;
+} palette_cycle_t;
+
+typedef struct __attribute__((packed)) {
+    /** Red, green, blue */
+    uint8_t palette[256][3];
+    uint8_t cycle_count;
+    palette_cycle_t cycles[];
+} indexed_header_t;
+
 typedef struct __attribute__((packed)) {
     uint8_t type;
     uint8_t image_id;
@@ -138,3 +164,14 @@ typedef struct __attribute__((packed)) {
     uint16_t x;
     uint16_t y;
 } msg_click_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    /** The image that was on screen when the finger went down */
+    uint8_t image_id;
+    /** Positions on the screen, not in the image */
+    uint16_t start_x;
+    uint16_t start_y;
+    uint16_t end_x;
+    uint16_t end_y;
+} msg_drag_t;

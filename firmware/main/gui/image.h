@@ -5,19 +5,19 @@
 #include <stdint.h>
 
 #include "decompressor.h"
+#include "protocol/protocol.h"
 
 /**
  * An image as received from the computer. It stays compressed, and is
  * decompressed straight into the framebuffer on every frame.
  *
- * Once decompressed it is `width * height` little endian 16bit pixels, with
- * blue in the top 5 bits, green in the middle 6 and red in the low 5, which is
- * what the panel takes. See msg_image_begin_t for what the fields mean.
+ * See msg_image_begin_t for what the fields mean, and the format for the pixels.
  */
 typedef struct image {
     /** Chosen by the sender, reported back with every click */
     uint8_t id;
     uint8_t view;
+    uint8_t format;
     uint16_t width;
     uint16_t height;
     uint16_t header_height;
@@ -26,6 +26,14 @@ typedef struct image {
     /** For starting from the middle of the image, when it's scrolled */
     decompressor_checkpoint_t* checkpoints;
     size_t checkpoint_count;
+
+    /** Set by `image_parse`. The header is only for indexed images */
+    const indexed_header_t* indexed_header;
+    const uint8_t* compressed;
+    size_t compressed_size;
+
+    /** The decompressed image, or NULL if it's decompressed again for every frame. See `image_prepare` */
+    uint8_t* pixels;
 
     size_t size;
     uint8_t data[];
@@ -36,7 +44,15 @@ image_t* image_alloc(size_t size);
 
 void image_free(image_t* image);
 
-/** Call once all of the fields are set, before rendering it. Returns false when out of memory */
+/** Call once all of the fields and the data are set. Returns false if the data is invalid */
+bool image_parse(image_t* image);
+
+/**
+ * Call after parsing and before rendering. Returns false when out of memory.
+ *
+ * Indexed images are decompressed here if they're not too big. They're usually animated, and have
+ * noisy details that take too long to decompress in every frame.
+ */
 bool image_prepare(image_t* image);
 
 /** How far the image can be scrolled, 0 if it fits on the screen */
@@ -46,7 +62,8 @@ int image_max_scroll(const image_t* image);
 int image_row_at(const image_t* image, int screen_y, int scroll);
 
 /**
- * Draw the image scrolled down by the given number of rows, which may be out of range. An image that's
- * narrower than the screen is put on the left. Without an image (NULL) the screen is just cleared.
+ * Draw the image, scrolled down by the given number of rows, which may be out of range. The time is
+ * for the animation, in milliseconds. An image that's narrower than the screen is put on the left.
+ * Without an image (NULL) the screen is just cleared.
  */
-void image_render(const image_t* image, uint16_t* framebuffer, int scroll);
+void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time);

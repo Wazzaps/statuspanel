@@ -24,8 +24,17 @@ typedef struct {
     uint16_t y;
 } click_t;
 
+typedef struct {
+    uint8_t image_id;
+    /** Positions on the screen */
+    int start_x;
+    int start_y;
+    int end_x;
+    int end_y;
+} drag_t;
+
 /** Tell where the finger is, for scrolling. Call this for every reading from the touch controller */
 void renderer_touch(int x, int y);
 
 /** The finger was lifted. Returns true if that was a click on the image, and not scrolling */
-bool renderer_release(click_t* click);
+bool renderer_release(click_t* click, drag_t* drag);

@@ -31,9 +31,20 @@ static void input_loop(void) {
 
         bool pressed = count > 0;
         click_t click;
+        drag_t drag;
         if (pressed) {
             renderer_touch(point.x, point.y);
-        } else if (was_pressed && renderer_release(&click)) {
+        } else if (was_pressed && !renderer_release(&click, &drag)) {
+            msg_drag_t message = {
+                .type = MSG_DRAG,
+                .image_id = drag.image_id,
+                .start_x = drag.start_x,
+                .start_y = drag.start_y,
+                .end_x = drag.end_x,
+                .end_y = drag.end_y,
+            };
+            ble_send_event(&message, sizeof(message));
+        } else if (was_pressed) {
             ESP_LOGI(TAG, "click at %u, %u", click.x, click.y);
             msg_click_t message = {
                 .type = MSG_CLICK,

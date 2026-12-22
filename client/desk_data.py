@@ -90,6 +90,13 @@ class PullRequest:
     state: PrState
     url: str = "https://github.com/pulls"
 
+    @property
+    def is_actionable(self) -> bool:
+        """Whether I have something to do about it, and not just wait for the CI, a review or the merge queue."""
+        if self.ci == CiState.SUCCESS:
+            return self.state in (PrState.MERGE_QUEUE_FAILED, PrState.CONVERSATIONS, PrState.MERGEABLE)
+        return self.ci == CiState.FAILED
+
 
 @dataclass
 class Review:

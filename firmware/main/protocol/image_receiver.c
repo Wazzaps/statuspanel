@@ -39,7 +39,7 @@ static void handle_begin(const uint8_t* message, size_t size) {
     msg_image_begin_t begin = {0};
     memcpy(&begin, message, size < sizeof(begin) ? size : sizeof(begin));
     if (size < sizeof(begin) ||
-        begin.format != FORMAT_BGR565_HEATSHRINK_10_9 ||
+        (begin.format != FORMAT_BGR565 && begin.format != FORMAT_INDEXED) ||
         begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
         (uint32_t)begin.width * begin.height > MAX_IMAGE_PIXELS ||
         begin.header_height > LCD_HEIGHT || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
@@ -53,6 +53,7 @@ static void handle_begin(const uint8_t* message, size_t size) {
         return;
     }
     m_image->id = begin.image_id;
+    m_image->format = begin.format;
     m_image->width = begin.width;
     m_image->height = begin.height;
     m_image->header_height = begin.header_height;
@@ -86,6 +87,11 @@ static void handle_data(const uint8_t* message, size_t size) {
         if (esp_rom_crc32_le(0, m_image->data, m_image->size) != m_expected_crc) {
             image_receiver_reset();
             send_result(header.image_id, RESULT_BAD_CRC);
+            return;
+        }
+        if (!image_parse(m_image)) {
+            image_receiver_reset();
+            send_result(header.image_id, RESULT_BAD_REQUEST);
             return;
         }
         if (!image_prepare(m_image)) {

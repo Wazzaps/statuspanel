@@ -5,7 +5,8 @@
 # ///
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
 
-Click a card to see more. Lists are scrolled by the panel itself. The data is made up, see desk_data.py.
+Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
+a calm animated scene with only what needs attention. The data is made up, see desk_data.py.
 """
 
 import argparse
@@ -19,13 +20,15 @@ from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
 
+import numpy as np
 from bleak.exc import BleakError
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont
 
+import art
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
-from statuspanel import Click, Panel, PanelError, encode_image
+from statuspanel import Click, Drag, EncodedImage, IndexedImage, Panel, PanelError, encode_image
 
 log = logging.getLogger("desk")
 
@@ -42,6 +45,7 @@ AMBER = "#f4ab5c"
 RED = "#ea7a62"
 GREEN = "#a3c48c"
 BLUE = "#93b8c8"
+ORANGE = "#e2906b"
 
 SIZE = 480
 MARGIN = 16
@@ -49,6 +53,18 @@ GAP = 10
 HEADER_HEIGHT = 76
 KEEPALIVE_INTERVAL = 10
 TOAST_TIME = 2.5
+
+MIN_SWIPE = SIZE / 6
+
+IDLE_AFTER = 60
+IDLE_VIEW = 255  # The rest are for pages
+IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
+IDLE_SHADE = 0.32
+IDLE_SHADE_TOP = 290
+IDLE_SHADE_FADE = 80  # Height of the gradual part
+MIN_STATUSLINE_COLORS = 16
+STATUSLINE_HEIGHT = 42
+MEETING_NOTICE = timedelta(minutes=30)
 
 CI_COLORS = {CiState.RUNNING: AMBER, CiState.SUCCESS: GREEN, CiState.FAILED: RED}
 PR_COLORS = {
@@ -100,6 +116,9 @@ class Canvas:
         self.draw = ImageDraw.Draw(self.image)
         self.actions: list[tuple[Box, Action]] = []
 
+    def encode(self) -> EncodedImage:
+        return encode_image(self.image)
+
     def on_click(self, box: Box, action: Action) -> None:
         self.actions.append((box, action))
 
@@ -112,6 +131,13 @@ class Canvas:
     def card(self, box: Box, color: str = CARD, radius: int = 18) -> None:
         left, top, right, bottom = box
         self.image.paste(color, (left, top), rounded_mask(right - left, bottom - top, radius))
+
+    def shape(self, x: int, y: int, width: int, height: int, color: str, paint: Callable[[ImageDraw.ImageDraw, int], None]) -> None:
+        """Draw anything with smooth edges, `paint` gets something to draw on and the scale of the coordinates."""
+        scale = 4
+        mask = Image.new("L", (width * scale, height * scale))
+        paint(ImageDraw.Draw(mask), scale)
+        self.image.paste(color, (x, y), soften(mask.resize((width, height), Image.Resampling.BOX)))
 
     def dot(self, x: int, y: int, color: str, radius: int = 5) -> None:
         self.card((x - radius, y - radius, x + radius, y + radius), color, radius)
@@ -164,35 +190,108 @@ def wrap(text: str, size: int, max_width: int, weight: int) -> list[str]:
 
 def draw_weather_icon(canvas: Canvas, x: int, y: int, condition: str) -> None:
     """Draw a 64x56 icon."""
-    scale = 4
 
-    def shape(color: str, paint: Callable[[ImageDraw.ImageDraw], None], cut: Image.Image | None = None) -> Image.Image:
-        mask = Image.new("L", (64 * scale, 56 * scale))
-        paint(ImageDraw.Draw(mask))
-        if cut is not None:
-            mask = ImageChops.subtract(mask, cut)
-        canvas.image.paste(color, (x, y), soften(mask.resize((64, 56), Image.Resampling.BOX)))
-        return mask
-
-    def circle(draw: ImageDraw.ImageDraw, cx: int, cy: int, radius: int) -> None:
+    def circle(draw: ImageDraw.ImageDraw, scale: int, cx: int, cy: int, radius: int) -> None:
         draw.ellipse([v * scale for v in (cx - radius, cy - radius, cx + radius, cy + radius)], 255)
 
-    def cloud(draw: ImageDraw.ImageDraw) -> None:
-        circle(draw, 24, 24, 13)
-        circle(draw, 39, 20, 15)
-        circle(draw, 51, 29, 9)
+    def cloud(draw: ImageDraw.ImageDraw, scale: int) -> None:
+        circle(draw, scale, 24, 24, 13)
+        circle(draw, scale, 39, 20, 15)
+        circle(draw, scale, 51, 29, 9)
         draw.rounded_rectangle([v * scale for v in (8, 20, 60, 38)], 9 * scale, 255)
 
-    def drops(draw: ImageDraw.ImageDraw) -> None:
+    def drops(draw: ImageDraw.ImageDraw, scale: int) -> None:
         for cx in (20, 34, 48):
             draw.line([v * scale for v in (cx + 1, 44, cx - 3, 53)], 255, 4 * scale)
 
     if condition == "sun":
-        shape(AMBER, lambda draw: circle(draw, 32, 28, 19))
+        canvas.shape(x, y, 64, 56, AMBER, lambda draw, scale: circle(draw, scale, 32, 28, 19))
         return
-    shape(TEXT if condition == "cloud" else MUTED, cloud)
+    canvas.shape(x, y, 64, 56, TEXT if condition == "cloud" else MUTED, cloud)
     if condition == "rain":
-        shape(BLUE, drops)
+        canvas.shape(x, y, 64, 56, BLUE, drops)
+
+
+# Icons for the statusline, all are 22x22
+
+
+def paint_chat_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+    draw.rounded_rectangle([v * scale for v in (1, 2, 21, 16)], 5 * scale, 255)
+    draw.polygon([v * scale for v in (5, 14, 5, 21, 12, 15)], 255)
+
+
+def paint_spark_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+    for i in range(4):
+        x, y = np.cos(i * np.pi / 4) * 9.5, np.sin(i * np.pi / 4) * 9.5
+        draw.line([v * scale for v in (11 - x, 11 - y, 11 + x, 11 + y)], 255, round(2.8 * scale))
+
+
+def paint_pull_request_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+    for x, y in ((5, 4.5), (5, 17.5), (17, 17.5)):
+        draw.ellipse([v * scale for v in (x - 3.8, y - 3.8, x + 3.8, y + 3.8)], 255)
+        draw.ellipse([v * scale for v in (x - 1.4, y - 1.4, x + 1.4, y + 1.4)], 0)
+    draw.line([v * scale for v in (5, 8, 5, 14)], 255, round(2.4 * scale))
+    draw.line([v * scale for v in (10, 4.5, 17, 4.5, 17, 14)], 255, round(2.4 * scale), joint="curve")
+
+
+class IdlePage:
+    """An animated scene, with some text blended over it and optionally a statusline at the bottom.
+
+    The panel moves the colors in the palette to animate the scene. For things to be transparent they need copies of
+    these colors, blended with something else, which move in the same way. There isn't enough space for copies of
+    everything, so each layer only gets the colors that it covers. The statusline gets the ones that are left.
+    """
+
+    def __init__(self, scene: IndexedImage, text: Image.Image, statusline: Canvas | None):
+        """`text` is a mask with the size of the screen."""
+        self.statusline = statusline
+        height = SIZE if statusline is None else SIZE - STATUSLINE_HEIGHT
+        text_level = np.digitize(np.asarray(text), (64, 192))
+        behind = scene.palette[scene.pixels[text_level > 0]].mean() / 255
+        text_opacity = np.clip(0.3 + behind, *IDLE_TEXT_OPACITY)
+
+        # The bottom is slightly darker, with a dithered edge so it isn't visible
+        layer = (art.Y - IDLE_SHADE_TOP) / IDLE_SHADE_FADE > art.DITHER
+        layer = np.where(text_level > 0, text_level + 1, layer)
+        layer[height:] = -1
+        text_color = np.array(ImageColor.getrgb(TEXT))
+        shaded = scene.palette * (1 - IDLE_SHADE)
+
+        pixels = np.zeros((SIZE, SIZE), dtype=np.uint8)
+        colors: list[np.ndarray] = []
+        cycles = []
+        for i, layer_colors in enumerate((
+            scene.palette,
+            shaded,
+            shaded * (1 - text_opacity / 2) + text_color * text_opacity / 2,
+            shaded * (1 - text_opacity) + text_color * text_opacity,
+        )):
+            mask = layer == i
+            used = np.isin(np.arange(256), scene.pixels[mask])
+            used_cycles = [cycle for cycle in scene.cycles if used[cycle.start : cycle.start + cycle.count].any()]
+            for cycle in used_cycles:
+                used[cycle.start : cycle.start + cycle.count] = True  # They'll all be on screen at some point
+            moved_to = len(colors) + np.cumsum(used) - 1
+            cycles += [cycle._replace(start=int(moved_to[cycle.start])) for cycle in used_cycles]
+            pixels[mask] = moved_to[scene.pixels[mask]]
+            colors.extend(layer_colors[used])
+        assert len(colors) <= 256 - MIN_STATUSLINE_COLORS, "too many colors"
+
+        if statusline is not None:
+            few_colors = statusline.image.quantize(256 - len(colors), dither=Image.Dither.NONE)
+            pixels[height:] = np.asarray(few_colors) + len(colors)
+            colors.extend(np.array(few_colors.getpalette()).reshape(-1, 3)[: 256 - len(colors)])
+
+        palette = np.zeros((256, 3), dtype=np.uint8)
+        palette[: len(colors)] = np.round(colors)
+        self.image = IndexedImage(pixels, palette, tuple(cycles))
+
+    def encode(self) -> EncodedImage:
+        return self.image.encode()
+
+    def click(self, x: int, y: int) -> None:
+        if self.statusline is not None:
+            self.statusline.click(x, y - (SIZE - STATUSLINE_HEIGHT))
 
 
 def format_age(delta: timedelta) -> str:
@@ -216,9 +315,15 @@ def format_countdown(delta: timedelta) -> str:
 class Desk:
     """All of the pages, and which one is open."""
 
-    def __init__(self, data: MockData, open_url: Callable[[str], None]):
+    def __init__(
+        self, data: MockData, open_url: Callable[[str], None], idle_after: float = IDLE_AFTER, scene: str | None = None
+    ):
         self.data = data
         self.open_url = open_url
+        self.idle_after = idle_after
+        self.scene = scene
+        self.scene_offset = 0  # From swiping, the art still changes every hour
+        self._last_touch = time.monotonic()
         self.page = self.home
         self.view = 0
         self.header_height = 0
@@ -227,17 +332,109 @@ class Desk:
 
     def go(self, page: Callable[[], Canvas]) -> None:
         self.page = page
-        self.view = (self.view + 1) % 256  # Makes the panel scroll back to the top
+        self.view = (self.view + 1) % IDLE_VIEW  # Makes the panel scroll back to the top
 
     def open_on_pc(self, url: str) -> None:
         self.open_url(url)
         self._toast = "Opened on your computer"
         self._toast_until = time.monotonic() + TOAST_TIME
 
-    def render(self) -> Canvas:
+    def touch(self) -> None:
+        """Call on anything that means that someone is using the panel."""
+        self._last_touch = time.monotonic()
+
+    def drag(self, drag: Drag, page: "Canvas | IdlePage | None") -> None:
+        """Pulling down from the top of the main page starts the minimal view, and swiping sideways there
+        switches the art. Anything else is just a touch."""
+        right, down = drag.end_x - drag.start_x, drag.end_y - drag.start_y
+        if isinstance(page, IdlePage) and abs(right) > MIN_SWIPE and abs(right) > abs(down):
+            self.scene_offset += 1 if right < 0 else -1
+            return  # Without waking up
+
+        self.touch()
+        if (
+            self.page == self.home and isinstance(page, Canvas)
+            and drag.start_y < SIZE / 4 and down > MIN_SWIPE and down > abs(right)
+        ):
+            self._last_touch = -float("inf")
+
+    def render(self) -> tuple[Canvas | IdlePage, dict]:
+        """Returns the page, and how to show it."""
         self.data.update()
+        if time.monotonic() - self._last_touch >= self.idle_after:
+            if self.page != self.home:
+                self.go(self.home)  # That's what a touch will wake up to
+            return self.idle(), {"view": IDLE_VIEW, "background": BACKGROUND}
         self.header_height = 0
-        return self.page()
+        page = self.page()
+        return page, {"view": self.view, "header_height": self.header_height, "background": BACKGROUND}
+
+    # Idle
+
+    def idle(self) -> IdlePage:
+        now = datetime.now()
+        text = Image.new("L", (SIZE, SIZE))
+        draw = ImageDraw.Draw(text)
+        baseline = SIZE - STATUSLINE_HEIGHT - 20
+        weather = self.data.weather
+        draw.text((MARGIN, baseline), now.strftime("%H:%M"), 255, get_font(68, SEMIBOLD), anchor="ls")
+        right = SIZE - MARGIN
+        draw.text((right, baseline - 25), f"{weather.temperature}°", 255, get_font(30, BOLD), anchor="rs")
+        draw.text((right, baseline), weather.rain, 255, get_font(20, BOLD), anchor="rs")
+
+        names = list(art.SCENES)
+        current = names.index(self.scene or art.scene_name_at(now))
+        scene = art.get_scene(names[(current + self.scene_offset) % len(names)])
+        return IdlePage(scene, text, self._statusline(now))
+
+    def _statusline(self, now: datetime) -> Canvas | None:
+        """Only what needs my attention, like the statusline of a terminal. None if there is nothing."""
+        meeting = next(
+            (meeting for meeting in self.data.meetings if timedelta(0) <= meeting.start - now <= MEETING_NOTICE), None
+        )
+        unread = sum(chat.unread for chat in self.data.chats if chat.kind in (ChatKind.VIP, ChatKind.DM))
+        waiting = sum(session.state == SessionState.WAITING for session in self.data.sessions)
+        actionable = sum(pr.is_actionable for pr in self.data.pull_requests)
+        counts = [
+            (unread, paint_chat_icon, BLUE, self.slack),
+            (waiting, paint_spark_icon, ORANGE, self.claude),
+            (actionable, paint_pull_request_icon, GREEN, self.pull_requests),
+        ]
+        counts = [count for count in counts if count[0]]
+        if meeting is None and not counts:
+            return None
+
+        height, middle, arrow = STATUSLINE_HEIGHT, STATUSLINE_HEIGHT // 2, 14
+        canvas = Canvas(height)
+
+        # The counts are on the right side, so go backwards and let every one cover the start of the next
+        widths = [arrow + 48 + round(get_font(23, BOLD).getlength(str(count[0]))) for count in counts]
+        x = left_end = SIZE - sum(widths)
+        if meeting is not None:
+            # Everything up to the counts, including what's behind the first arrow
+            canvas.draw.rectangle((0, 0, left_end + arrow, height), RAISED)
+        for (count, paint_icon, color, page), width in zip(counts, widths):
+            canvas.draw.rectangle((x + arrow, 0, SIZE, height), color)
+            canvas.shape(x, 0, arrow, height, color, lambda draw, scale: draw.polygon(
+                [(arrow * scale, 0), (0, middle * scale), (arrow * scale, height * scale)], 255
+            ))
+            canvas.shape(x + arrow + 7, middle - 11, 22, 22, BACKGROUND, paint_icon)
+            canvas.text(x + arrow + 36, middle, str(count), 23, BACKGROUND, BOLD, anchor="lm")
+            canvas.on_click((x, 0, x + width, height), lambda page=page: self.go(page))
+            x += width
+
+        if meeting is not None:
+            minutes = format_countdown(meeting.start - now).removeprefix("in ")
+            end = MARGIN + round(get_font(21, BOLD).getlength(minutes)) + 10
+            canvas.draw.rectangle((0, 0, end - 1, height), AMBER)
+            canvas.text(MARGIN, middle, minutes, 21, BACKGROUND, BOLD, anchor="lm")
+            canvas.shape(end, 0, arrow, height, AMBER, lambda draw, scale: draw.polygon(
+                [(0, 0), (arrow * scale, middle * scale), (0, height * scale)], 255
+            ))
+            left = end + arrow + 8
+            canvas.text(left, middle, meeting.title, 20, TEXT, SEMIBOLD, anchor="lm", max_width=left_end - 2 - left)
+            canvas.on_click((0, 0, left_end, height), lambda: self.go(self.meetings))
+        return canvas
 
     # Home
 
@@ -490,36 +687,41 @@ class Desk:
 
 
 async def run(panel: Panel, desk: Desk) -> None:
-    clicks: asyncio.Queue[Click] = asyncio.Queue()
-    panel.on_click = clicks.put_nowait
+    touches: asyncio.Queue[Click | Drag] = asyncio.Queue()
+    panel.on_click = touches.put_nowait
+    panel.on_drag = touches.put_nowait
     # A click is about what was on screen at that time, which may not be the last thing we sent
-    canvases: OrderedDict[int, Canvas] = OrderedDict()
+    pages: OrderedDict[int, Canvas | IdlePage] = OrderedDict()
 
     shown = None
     sent_at = 0.0
     while True:
-        canvas = desk.render()
-        options = {"view": desk.view, "header_height": desk.header_height, "background": BACKGROUND}
-        encoded = await asyncio.to_thread(encode_image, canvas.image)
+        page, options = desk.render()
+        encoded = await asyncio.to_thread(page.encode)
         if (encoded, options) != shown:
             sent_at = time.monotonic()
             image_id = await panel.show(encoded, **options)
             shown = (encoded, options)
-            canvases[image_id] = canvas
-            if len(canvases) > 8:
-                canvases.popitem(last=False)
+            pages[image_id] = page
+            if len(pages) > 8:
+                pages.popitem(last=False)
             log.debug("sent %d bytes in %.0f ms", len(encoded.data), (time.monotonic() - sent_at) * 1000)
         elif time.monotonic() - sent_at > KEEPALIVE_INTERVAL:
             sent_at = time.monotonic()
             await panel.keepalive()
 
         try:
-            click = await asyncio.wait_for(clicks.get(), 0.5)
+            touch = await asyncio.wait_for(touches.get(), 0.5)
         except TimeoutError:
             continue
-        log.debug("click at %d, %d", click.x, click.y)
-        if click.image_id in canvases:
-            canvases[click.image_id].click(click.x, click.y)
+        log.debug("%s", touch)
+        page = pages.get(touch.image_id)
+        if isinstance(touch, Drag):
+            desk.drag(touch, page)
+            continue
+        desk.touch()
+        if page is not None:
+            page.click(touch.x, touch.y)
 
 
 def save_previews(desk: Desk, directory: Path) -> None:
@@ -537,12 +739,22 @@ def save_previews(desk: Desk, directory: Path) -> None:
         image = page().image
         image.save(directory / f"{name}.png")
         print(f"{name}: {image.width}x{image.height}, {len(encode_image(image).data)} bytes")
+    for name in art.SCENES:
+        desk.scene = name
+        page = desk.idle()
+        page.image.frame(time=2).save(directory / f"idle-{name}.png")
+        print(f"idle-{name}: {len(page.encode().data)} bytes")
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
     parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel")
+    parser.add_argument(
+        "--idle-after", metavar="SECONDS", type=float, default=IDLE_AFTER,
+        help="show the minimal view when not touched for this long (default: %(default)s)",
+    )
+    parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of changing every hour")
     parser.add_argument("--no-open", action="store_true", help="only log the links that would be opened")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every update and click")
     args = parser.parse_args()
@@ -555,7 +767,7 @@ async def main() -> None:
         if not args.no_open:
             asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
 
-    desk = Desk(MockData(), open_url)
+    desk = Desk(MockData(), open_url, args.idle_after, args.scene)
     if args.preview is not None:
         save_previews(desk, args.preview)
         return

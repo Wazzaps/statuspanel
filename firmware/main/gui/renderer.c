@@ -40,7 +40,7 @@ static scroll_t m_scroll;
 static image_t m_shown_image;
 static int m_shown_scroll;
 static bool m_pressed;
-static int m_press_x;
+static drag_t m_drag;
 static bool m_moved_sideways;
 /** Set when the finger goes down, `m_click_valid` is false if there was no image there */
 static click_t m_click;
@@ -68,24 +68,27 @@ void renderer_touch(int x, int y) {
     taskENTER_CRITICAL(&m_touch_lock);
     if (!m_pressed) {
         m_pressed = true;
-        m_press_x = x;
+        m_drag = (drag_t){ .image_id = m_shown_image.id, .start_x = x, .start_y = y };
         m_moved_sideways = false;
         int row = image_row_at(&m_shown_image, y, m_shown_scroll);
         m_click_valid = row >= 0 && x < m_shown_image.width;
         m_click = (click_t){ .image_id = m_shown_image.id, .x = x, .y = row };
-    } else if (abs(x - m_press_x) > SCROLL_CLICK_MAX_MOVEMENT) {
+    } else if (abs(x - m_drag.start_x) > SCROLL_CLICK_MAX_MOVEMENT) {
         m_moved_sideways = true;
     }
+    m_drag.end_x = x;
+    m_drag.end_y = y;
     scroll_touch(&m_scroll, y, now);
     taskEXIT_CRITICAL(&m_touch_lock);
 }
 
-bool renderer_release(click_t* click) {
+bool renderer_release(click_t* click, drag_t* drag) {
     double now = now_seconds();
     taskENTER_CRITICAL(&m_touch_lock);
     bool is_click = scroll_release(&m_scroll, now) && m_click_valid && !m_moved_sideways;
     m_pressed = false;
     *click = m_click;
+    *drag = m_drag;
     taskEXIT_CRITICAL(&m_touch_lock);
     return is_click;
 }
@@ -177,7 +180,7 @@ static void renderer_task(void* arg) {
             ESP_LOGI(TAG, "%s", outdated ? "no updates, image is outdated" : "image is up to date again");
         }
 
-        image_render(image, framebuffers[back], scroll);
+        image_render(image, framebuffers[back], scroll, render_start / 1000);
         if (image != NULL && show_scrollbar) {
             draw_scrollbar(framebuffers[back], image, scroll);
         }

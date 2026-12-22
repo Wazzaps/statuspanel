@@ -46,17 +46,30 @@ void framebuffer_begin(uint16_t* framebuffer) {
     m_y = 0;
 }
 
-void framebuffer_put_row(const uint16_t* row) {
-    int row_in_band = m_y % ROWS_PER_BAND;
-    uint16_t* band = m_bands[m_y / ROWS_PER_BAND % BAND_COUNT];
-    if (row_in_band == 0) {
+/** Get where to write the next row to */
+static uint32_t* begin_row(void) {
+    if (m_y % ROWS_PER_BAND == 0) {
         // Copies finish in order, so this waits for the right band
         xSemaphoreTake(m_free_bands, portMAX_DELAY);
     }
 
     // The panel is mounted upside down, so everything is rotated by 180
     // degrees: both the bands and the pixels inside of them are backwards
-    uint32_t* out = (uint32_t*)(band + (ROWS_PER_BAND - 1 - row_in_band) * LCD_WIDTH);
+    uint16_t* band = m_bands[m_y / ROWS_PER_BAND % BAND_COUNT];
+    return (uint32_t*)(band + (ROWS_PER_BAND - 1 - m_y % ROWS_PER_BAND) * LCD_WIDTH);
+}
+
+static void end_row(void) {
+    m_y++;
+    if (m_y % ROWS_PER_BAND == 0) {
+        const uint16_t* band = m_bands[(m_y / ROWS_PER_BAND - 1) % BAND_COUNT];
+        uint16_t* to = m_framebuffer + (LCD_HEIGHT - m_y) * LCD_WIDTH;
+        ESP_ERROR_CHECK(esp_async_memcpy(m_dma, to, (void*)band, BAND_PIXELS * sizeof(uint16_t), on_copy_done, NULL));
+    }
+}
+
+void framebuffer_put_row(const uint16_t* row) {
+    uint32_t* out = begin_row();
     const uint32_t* in = (const uint32_t*)(row + LCD_WIDTH);
     for (int i = 0; i < LCD_WIDTH / 8; i++) {
         in -= 4;
@@ -67,12 +80,21 @@ void framebuffer_put_row(const uint16_t* row) {
         out[3] = d << 16 | d >> 16;
         out += 4;
     }
+    end_row();
+}
 
-    m_y++;
-    if (row_in_band == ROWS_PER_BAND - 1) {
-        uint16_t* to = m_framebuffer + (LCD_HEIGHT - m_y) * LCD_WIDTH;
-        ESP_ERROR_CHECK(esp_async_memcpy(m_dma, to, band, BAND_PIXELS * sizeof(uint16_t), on_copy_done, NULL));
+void framebuffer_put_indexed_row(const uint8_t* row, const uint16_t* palette) {
+    uint32_t* out = begin_row();
+    const uint8_t* in = row + LCD_WIDTH;
+    for (int i = 0; i < LCD_WIDTH / 8; i++) {
+        in -= 8;
+        out[0] = palette[in[7]] | (uint32_t)palette[in[6]] << 16;
+        out[1] = palette[in[5]] | (uint32_t)palette[in[4]] << 16;
+        out[2] = palette[in[3]] | (uint32_t)palette[in[2]] << 16;
+        out[3] = palette[in[1]] | (uint32_t)palette[in[0]] << 16;
+        out += 4;
     }
+    end_row();
 }
 
 void framebuffer_end(void) {

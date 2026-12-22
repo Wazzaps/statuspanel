@@ -20,6 +20,13 @@ The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolc
   `client/desk_data.py`, replace that to show real things. Use `--preview DIR` to work on
   the design without a panel. The font is Nunito, see `client/fonts/OFL.txt` for its license.
 
+After a minute without a touch the desk demo shows a calm scene from `client/art.py`, with a small
+statusline of what needs attention. A touch brings the rest back, and pulling down from the top of
+the main page starts it right away. Swipe sideways to switch to another scene. Use `--scene NAME` and
+`--idle-after SECONDS` to try it.
+
+`IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
+
 Images taller than the screen can be scrolled, optionally with a header that stays in place.
 The panel does that by itself, and clicks are always reported by their position in the image.
 

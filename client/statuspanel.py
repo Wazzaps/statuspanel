@@ -27,7 +27,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -39,9 +39,11 @@ WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
 IMAGE_BEGIN = struct.Struct("<BBBHHHBHII")
+PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
 CLICK = struct.Struct("<BBHH")  # type, id, x, y
+DRAG = struct.Struct("<BBHHHH")
 
 MSG_IMAGE_BEGIN = 0x01
 MSG_IMAGE_DATA = 0x02
@@ -50,8 +52,10 @@ MSG_HELLO = 0x04
 MSG_IMAGE_RESULT = 0x81
 MSG_CLICK = 0x82
 MSG_WELCOME = 0x83
+MSG_DRAG = 0x84
 
-FORMAT_BGR565_HEATSHRINK_10_9 = 0x01
+FORMAT_BGR565 = 0x01
+FORMAT_INDEXED = 0x02
 
 RESULT_OK = 0x00
 RESULT_NAMES = {1: "bad request", 2: "out of memory", 3: "data lost", 4: "bad crc"}
@@ -125,10 +129,66 @@ class Click(NamedTuple):
     """What `show` returned for the image that was on screen when clicked"""
 
 
+class Drag(NamedTuple):
+    """The panel was touched in a way that's not a click. If the image can be scrolled then it already did."""
+
+    start_x: int
+    start_y: int
+    end_x: int
+    end_y: int
+    """All of these are on the screen, not in the image"""
+    image_id: int
+
+
 class EncodedImage(NamedTuple):
     width: int
     height: int
     data: bytes
+    format: int = FORMAT_BGR565
+
+
+class PaletteCycle(NamedTuple):
+    """Moves the colors of palette entries `start` to `start + count - 1` in a circle, once every `period` seconds.
+
+    They go to higher entries, or to lower ones if the period is negative.
+    """
+
+    start: int
+    count: int
+    period: float
+
+
+class IndexedImage(NamedTuple):
+    """An image with 256 colors, that the panel can animate without getting anything else from us."""
+
+    pixels: np.ndarray
+    """uint8, height x width"""
+    palette: np.ndarray
+    """uint8, 256 x 3, red green blue"""
+    cycles: tuple[PaletteCycle, ...] = ()
+
+    def encode(self) -> EncodedImage:
+        height, width = self.pixels.shape
+        header = self.palette.astype(np.uint8).tobytes() + bytes([len(self.cycles)])
+        for cycle in self.cycles:
+            header += PALETTE_CYCLE.pack(cycle.start, cycle.count, round(cycle.period * 1000))
+        return EncodedImage(width, height, header + compress(self.pixels.astype(np.uint8).tobytes()), FORMAT_INDEXED)
+
+    def frame(self, time: float) -> Image.Image:
+        """What the panel shows at the given time in seconds."""
+        palette = self.palette.astype(float)
+        for start, count, period in self.cycles:
+            moved = time / period % 1 * count
+            colors = self.palette[start : start + count].astype(float)
+            whole, fraction = int(moved), moved % 1
+            palette[start : start + count] = (
+                np.roll(colors, whole, axis=0) * (1 - fraction) + np.roll(colors, whole + 1, axis=0) * fraction
+            )
+        return Image.fromarray(palette.astype(np.uint8)[self.pixels])
+
+
+def compress(data: bytes) -> bytes:
+    return heatshrink2.compress(data, window_sz2=10, lookahead_sz2=9)
 
 
 def encode_color(color: str) -> int:
@@ -142,8 +202,7 @@ def encode_image(image: Image.Image) -> EncodedImage:
     rgb = np.asarray(image.convert("RGB"), dtype=np.uint16)
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     pixels = (b >> 3 << 11) | (g >> 2 << 5) | (r >> 3)
-    data = heatshrink2.compress(pixels.astype("<u2").tobytes(), window_sz2=10, lookahead_sz2=9)
-    return EncodedImage(image.width, image.height, data)
+    return EncodedImage(image.width, image.height, compress(pixels.astype("<u2").tobytes()))
 
 
 class Panel:
@@ -158,6 +217,7 @@ class Panel:
         self._result: tuple[int, asyncio.Future[int]] | None = None
         self._send_lock = asyncio.Lock()
         self.on_click: Callable[[Click], None] = lambda click: None
+        self.on_drag: Callable[[Drag], None] = lambda drag: None
         self.width = 0
         self.height = 0
         self.max_image_size = 0
@@ -211,7 +271,7 @@ class Panel:
 
     async def show(
         self,
-        image: Image.Image | EncodedImage,
+        image: Image.Image | IndexedImage | EncodedImage,
         *,
         view: int = 0,
         header_height: int = 0,
@@ -225,6 +285,8 @@ class Panel:
         """
         if isinstance(image, Image.Image):
             image = await asyncio.to_thread(encode_image, image)
+        elif isinstance(image, IndexedImage):
+            image = await asyncio.to_thread(image.encode)
         if len(image.data) > self.max_image_size:
             raise PanelError(f"image is too big, {len(image.data)} > {self.max_image_size} bytes")
         async with self._send_lock:
@@ -254,7 +316,7 @@ class Panel:
             begin = IMAGE_BEGIN.pack(
                 MSG_IMAGE_BEGIN,
                 image_id,
-                FORMAT_BGR565_HEATSHRINK_10_9,
+                image.format,
                 image.width,
                 image.height,
                 header_height,
@@ -299,6 +361,9 @@ class Panel:
             _, image_id, result = IMAGE_RESULT.unpack(message)
             if self._result is not None and self._result[0] == image_id and not self._result[1].done():
                 self._result[1].set_result(result)
+        elif message[0] == MSG_DRAG:
+            _, image_id, *positions = DRAG.unpack(message)
+            self.on_drag(Drag(*positions, image_id))
         elif message[0] == MSG_CLICK:
             _, image_id, x, y = CLICK.unpack(message)
             self.on_click(Click(x, y, image_id))
