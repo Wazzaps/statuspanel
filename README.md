@@ -18,4 +18,7 @@ Images are compressed with heatshrink, which only sees about one row back. Flat 
 text without anti-aliasing work best: these are a few KB and get redrawn at the full 56 fps.
 Noisy images work, but take seconds to send and are redrawn slower.
 
+A red rectangle in the top right corner means that there was no new image or keepalive
+(`panel.keepalive()`) for 30 seconds, so what's on screen may be outdated.
+
 There is no pairing, anyone in range can connect while no other client is.

@@ -15,6 +15,7 @@
 
 _Static_assert(LCD_HEIGHT % ROWS_PER_BAND == 0, "bands must cover the screen exactly");
 _Static_assert(LCD_WIDTH % 8 == 0, "rows are processed 8 pixels at a time");
+_Static_assert(LCD_WIDTH * 2 % 64 == 0, "rows must be made of full cache lines");
 _Static_assert(BAND_PIXELS * 2 % 64 == 0, "bands must be made of full cache lines");
 
 /** One is being filled while the other is copied */
@@ -85,4 +86,18 @@ void framebuffer_end(void) {
     // The LCD driver reads the framebuffer through the cache,
     // which may still have the content from before the DMA copy
     ESP_ERROR_CHECK(esp_cache_msync(m_framebuffer, LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t), ESP_CACHE_MSYNC_FLAG_DIR_M2C));
+}
+
+void framebuffer_fill_rect(uint16_t* framebuffer, int x, int y, int width, int height, uint16_t color) {
+    // Rotated, same as the rows
+    uint16_t* first_row = framebuffer + (LCD_HEIGHT - y - height) * LCD_WIDTH;
+    for (int row = 0; row < height; row++) {
+        uint16_t* pixels = first_row + row * LCD_WIDTH + (LCD_WIDTH - x - width);
+        for (int i = 0; i < width; i++) {
+            pixels[i] = color;
+        }
+    }
+
+    // Don't leave it in the cache, it could get written back on top of the next frame's DMA copy
+    ESP_ERROR_CHECK(esp_cache_msync(first_row, height * LCD_WIDTH * sizeof(uint16_t), ESP_CACHE_MSYNC_FLAG_DIR_C2M));
 }

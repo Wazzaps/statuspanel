@@ -14,6 +14,12 @@
 #define TAG "renderer"
 
 #define BACKGROUND_COLOR 0x1082
+/** The mark for an outdated image, a red rectangle in the top right corner */
+#define OUTDATED_AFTER_US (30 * 1000 * 1000)
+#define OUTDATED_COLOR 0x001f
+#define OUTDATED_WIDTH 24
+#define OUTDATED_HEIGHT 16
+
 #define STATS_INTERVAL_US (10 * 1000 * 1000)
 
 /** The newest image that the render task didn't pick up yet */
@@ -21,9 +27,17 @@ static _Atomic(image_t*) m_pending_image = NULL;
 
 static atomic_uchar m_current_image_id = 0;
 
+/** Changes on every new image or keepalive */
+static atomic_uint m_update_count = 0;
+
 void renderer_set_image(image_t* image) {
     // If the last one was never picked up it's stale by now, just drop it
     image_free(atomic_exchange(&m_pending_image, image));
+    renderer_keepalive();
+}
+
+void renderer_keepalive(void) {
+    atomic_fetch_add(&m_update_count, 1);
 }
 
 uint8_t renderer_current_image_id(void) {
@@ -57,6 +71,10 @@ static void renderer_task(void* arg) {
 
     image_t* image = NULL;
 
+    unsigned update_count = 0;
+    int64_t last_update = esp_timer_get_time();
+    bool outdated = false;
+
     int64_t stats_start = esp_timer_get_time();
     int64_t render_time = 0;
     int frames = 0;
@@ -69,7 +87,22 @@ static void renderer_task(void* arg) {
         }
 
         int64_t render_start = esp_timer_get_time();
+        unsigned new_update_count = atomic_load(&m_update_count);
+        if (new_update_count != update_count) {
+            update_count = new_update_count;
+            last_update = render_start;
+        }
+        bool was_outdated = outdated;
+        outdated = render_start - last_update >= OUTDATED_AFTER_US;
+        if (outdated != was_outdated) {
+            ESP_LOGI(TAG, "%s", outdated ? "no updates, image is outdated" : "image is up to date again");
+        }
+
         image_render(image, framebuffers[back], 0, 0, BACKGROUND_COLOR);
+        if (outdated) {
+            framebuffer_fill_rect(framebuffers[back],
+                LCD_WIDTH - OUTDATED_WIDTH, 0, OUTDATED_WIDTH, OUTDATED_HEIGHT, OUTDATED_COLOR);
+        }
         render_time += esp_timer_get_time() - render_start;
         frames++;
 

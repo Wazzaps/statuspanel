@@ -19,3 +19,9 @@ void framebuffer_put_row(const uint16_t* row);
 
 /** Wait until everything is really in the framebuffer */
 void framebuffer_end(void);
+
+/**
+ * Draw a rectangle on top of a finished framebuffer, so after `framebuffer_end`.
+ * It must be fully on screen. Not as fast as the rest, only meant for small ones.
+ */
+void framebuffer_fill_rect(uint16_t* framebuffer, int x, int y, int width, int height, uint16_t color);

@@ -11,5 +11,11 @@ void init_renderer(void);
  */
 void renderer_set_image(image_t* image);
 
+/**
+ * Tell that the current image is still up to date. Without this or a new image
+ * for a while, a mark is shown on top of it. Can be called from any task.
+ */
+void renderer_keepalive(void);
+
 /** The id of the image currently on screen, 0 if there is none */
 uint8_t renderer_current_image_id(void);

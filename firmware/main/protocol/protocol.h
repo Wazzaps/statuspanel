@@ -10,6 +10,9 @@
  * IMAGE_DATA as needed to the image characteristic (without response, for speed).
  * The panel answers with one IMAGE_RESULT notification on the event characteristic,
  * either when the image is complete or as soon as something is wrong with it.
+ *
+ * When there is nothing new to show the computer should write a KEEPALIVE once in a
+ * while instead, otherwise the panel marks what's on screen as outdated.
  */
 #define PROTOCOL_VERSION 1
 
@@ -22,12 +25,14 @@
 
 #define SERVICE_UUID    PROTOCOL_UUID(0x01)
 #define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t
-#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, IMAGE_BEGIN and IMAGE_DATA
+#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
 #define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, IMAGE_RESULT and CLICK
 
 enum {
     MSG_IMAGE_BEGIN  = 0x01,
     MSG_IMAGE_DATA   = 0x02,
+    /** Just the type, nothing else */
+    MSG_KEEPALIVE    = 0x03,
     MSG_IMAGE_RESULT = 0x81,
     MSG_CLICK        = 0x82,
 };

@@ -20,6 +20,8 @@ from statuspanel import Click, Panel, PanelError, encode_image
 
 log = logging.getLogger("demo")
 
+KEEPALIVE_INTERVAL = 10
+
 BACKGROUND = "#101418"
 CARD = "#1c242c"
 TEXT = "#f0f4f8"
@@ -109,8 +111,7 @@ async def run(panel: Panel, dashboard: Dashboard, interval: float) -> None:
 
         image = dashboard.render(panel.width, panel.height)
         data = await asyncio.to_thread(encode_image, image)
-        # Also send unchanged images once in a while, to notice if the panel went away
-        if data != shown or start - sent_at > 5:
+        if data != shown:
             sent_at = time.monotonic()
             await panel.show_encoded(image.width, image.height, data)
             shown = data
@@ -118,6 +119,9 @@ async def run(panel: Panel, dashboard: Dashboard, interval: float) -> None:
                 "sent %d bytes in %.0f ms (rendered and compressed in %.0f ms)",
                 len(data), (time.monotonic() - sent_at) * 1000, (sent_at - start) * 1000,
             )
+        elif start - sent_at > KEEPALIVE_INTERVAL:
+            sent_at = start
+            await panel.keepalive()
 
         # Wait for the next update, but react to clicks right away
         try:

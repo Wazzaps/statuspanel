@@ -92,6 +92,7 @@ void image_receiver_handle(const struct os_mbuf* message) {
     switch (type) {
         case MSG_IMAGE_BEGIN: handle_begin(message); break;
         case MSG_IMAGE_DATA: handle_data(message); break;
+        case MSG_KEEPALIVE: renderer_keepalive(); break;
         default: ESP_LOGW(TAG, "unknown message type %u", type); break;
     }
 }

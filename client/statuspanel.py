@@ -32,6 +32,7 @@ CLICK = struct.Struct("<BBHH")  # type, id, x, y
 
 MSG_IMAGE_BEGIN = 0x01
 MSG_IMAGE_DATA = 0x02
+MSG_KEEPALIVE = 0x03
 MSG_IMAGE_RESULT = 0x81
 MSG_CLICK = 0x82
 
@@ -132,6 +133,13 @@ class Panel:
                     break
         raise PanelError(f"panel refused the image: {RESULT_NAMES.get(result, result)}")
 
+    async def keepalive(self) -> None:
+        """Tell the panel that the image is still up to date, for when there is nothing new to show.
+
+        After 30 seconds without this or a new image, the panel marks the image as outdated.
+        """
+        await self._write(bytes([MSG_KEEPALIVE]), response=True)
+
     async def _send(self, image_id: int, width: int, height: int, data: bytes) -> int:
         chunk_size = self._max_write_size - IMAGE_DATA.size
 
@@ -151,10 +159,10 @@ class Panel:
         finally:
             self._result = None
 
-    async def _write(self, message: bytes) -> None:
+    async def _write(self, message: bytes, response: bool = False) -> None:
         if self._disconnected.is_set():
             raise PanelError("disconnected")
-        await self._client.write_gatt_char(IMAGE_UUID, message, response=False)
+        await self._client.write_gatt_char(IMAGE_UUID, message, response=response)
 
     async def _wait_result(self, future: asyncio.Future[int], timeout: float) -> int:
         disconnected = asyncio.ensure_future(self._disconnected.wait())
