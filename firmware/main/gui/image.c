@@ -76,7 +76,7 @@ bool image_parse(image_t* image) {
             return false;
         }
         for (int i = 0; i < 256; i++) {
-            if (header->overlay_opacity[i] > 32) {
+            if (header->shade[i] > 32 || header->overlay_opacity[i] > 32) {
                 return false;
             }
         }
@@ -248,15 +248,17 @@ typedef struct {
     const image_t* image;
     int scroll;
     bool indexed;
-    /** With the overlay already mixed in */
+    /** With the shade and the overlay already applied */
     uint16_t palette[256];
 
     // For blurring, only if `blurred` is set
     bool blurred;
     int max_blur;
-    /** Without the overlay */
+    /** Without them */
     uint32_t wide_palette[256];
-    uint32_t wide_overlay;
+    /** For applying them after the blur: how much of the image stays, out of 32, and what to add to it */
+    uint8_t kept[256];
+    uint32_t wide_added[256];
     /** Of the columns, for `sum_size` rows around `sum_row` */
     uint32_t sums[LCD_WIDTH];
     int sum_row;
@@ -279,6 +281,11 @@ typedef struct {
     const uint8_t* indexes;
 } row_t;
 
+/** `index` is what's in the image at this pixel, and `wide` is its color after the blur */
+static inline uint16_t shade_and_overlay(const rows_t* rows, uint8_t index, uint32_t wide) {
+    return narrow((wide * rows->kept[index] >> 5 & WIDE_MASK) + rows->wide_added[index]);
+}
+
 static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t time, int max_blur) {
     rows->image = image;
     rows->scroll = scroll;
@@ -287,10 +294,14 @@ static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t ti
         const indexed_header_t* header = image->indexed_header;
         make_palette(header, time, rows->palette);
         const uint8_t* overlay = header->overlay_color;
-        rows->wide_overlay = widen(to_bgr565(overlay[0], overlay[1], overlay[2]));
         for (int i = 0; i < 256; i++) {
+            int opacity = header->overlay_opacity[i];
+            rows->kept[i] = (32 - header->shade[i]) * (32 - opacity) / 32;
+            rows->wide_added[i] = widen(to_bgr565(
+                overlay[0] * opacity / 32, overlay[1] * opacity / 32, overlay[2] * opacity / 32
+            ));
             rows->wide_palette[i] = widen(rows->palette[i]);
-            rows->palette[i] = narrow(mix(rows->wide_palette[i], rows->wide_overlay, header->overlay_opacity[i]));
+            rows->palette[i] = shade_and_overlay(rows, i, rows->wide_palette[i]);
         }
         rows->max_blur = max_blur;
         rows->blurred = max_blur > 1 && image->pixels != NULL && image->width == LCD_WIDTH &&
@@ -385,19 +396,12 @@ static const uint16_t* blur_row(rows_t* rows, int image_row) {
             sum += removed[i];
         }
         for (int x = 0; x < LCD_WIDTH; x++) {
-            out[x] = narrow(average(sum, line[x], width));
+            out[x] = shade_and_overlay(rows, indexes[x], average(sum, line[x], width));
             sum += added[x] - removed[x];
         }
     } else {
         for (int x = 0; x < LCD_WIDTH; x++) {
-            out[x] = narrow(line[x]);
-        }
-    }
-
-    for (int x = 0; x < LCD_WIDTH; x++) {
-        int opacity = header->overlay_opacity[indexes[x]];
-        if (opacity > 0) {
-            out[x] = narrow(mix(widen(out[x]), rows->wide_overlay, opacity));
+            out[x] = shade_and_overlay(rows, indexes[x], line[x]);
         }
     }
     return out;

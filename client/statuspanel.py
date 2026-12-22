@@ -28,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -40,7 +40,7 @@ WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
 IMAGE_BEGIN = struct.Struct("<BBBBHHHBHBHBII")
-OVERLAY_AND_BLUR = struct.Struct("<3s256sHHBB")
+EFFECTS = struct.Struct("<256s3s256sHHBB")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
@@ -220,13 +220,16 @@ class IndexedImage(NamedTuple):
     palette: np.ndarray
     """uint8, 256 x 3, red green blue"""
     cycles: tuple[PaletteCycle, ...] = ()
+    shade: np.ndarray = np.zeros(256)
+    """How much darker to make every palette entry after the blur, from 0 to 1"""
     overlay: Overlay = Overlay()
     blur: Blur = Blur()
 
     def encode(self) -> EncodedImage:
         height, width = self.pixels.shape
         header = self.palette.astype(np.uint8).tobytes()
-        header += OVERLAY_AND_BLUR.pack(
+        header += EFFECTS.pack(
+            np.round(self.shade * 32).astype(np.uint8).tobytes(),
             bytes(self.overlay.color),
             np.round(self.overlay.opacity * 32).astype(np.uint8).tobytes(),
             self.blur.start,
@@ -263,8 +266,9 @@ class IndexedImage(NamedTuple):
             columns = np.clip(np.arange(len(line))[:, None] - width // 2 + np.arange(width), 0, len(line) - 1)
             weight = 32 // width * width / 32
             blurred[y] = line[columns].mean(axis=1) * weight + line * (1 - weight)
-        opacity = np.round(self.overlay.opacity * 32)[self.pixels][..., None] / 32
-        mixed = blurred * (1 - opacity) + np.array(self.overlay.color) * opacity
+        shade, opacity = np.round(self.shade * 32), np.round(self.overlay.opacity * 32)
+        kept = (32 - shade) * (32 - opacity) // 32
+        mixed = (blurred * kept[self.pixels][..., None] + np.array(self.overlay.color) * opacity[self.pixels][..., None]) / 32
         return Image.fromarray(mixed.astype(np.uint8))
 
 

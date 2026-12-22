@@ -254,9 +254,10 @@ def paint_pull_request_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
 class IdlePage:
     """An animated scene, with some text blended over it and optionally a statusline at the bottom.
 
-    The panel moves the colors in the palette to animate the scene. The dark part needs a copy of these
-    colors, and the text another one, to tell the panel to mix it in there after blurring. There isn't enough space
-    for copies of everything, so each layer only gets the colors that it covers. The statusline gets the ones that are left.
+    The panel moves the colors in the palette to animate the scene. The dark part needs a copy
+    of these colors, and the text another one, to tell the panel to darken it and mix the text in after blurring.
+    There isn't enough space for copies of everything, so each layer only gets the colors that it covers. The
+    statusline gets the ones that are left.
     """
 
     def __init__(self, scene: IndexedImage, text: Image.Image, statusline: Canvas | None, blur: tuple[int, int]):
@@ -272,17 +273,16 @@ class IdlePage:
         layer = (art.Y - IDLE_SHADE_TOP) / IDLE_SHADE_FADE > art.DITHER
         layer = np.where(text_level > 0, text_level + 1, layer)
         layer[height:] = -1
-        shaded = scene.palette * (1 - IDLE_SHADE)
 
         pixels = np.zeros((SIZE, SIZE), dtype=np.uint8)
         colors: list[np.ndarray] = []
-        opacity = np.zeros(256)
+        shade, opacity = np.zeros(256), np.zeros(256)
         cycles = []
-        for i, (layer_colors, layer_opacity) in enumerate((
-            (scene.palette, 0),
-            (shaded, 0),
-            (shaded, text_opacity / 2),
-            (shaded, text_opacity),
+        for i, (layer_shade, layer_opacity) in enumerate((
+            (0, 0),
+            (IDLE_SHADE, 0),
+            (IDLE_SHADE, text_opacity / 2),
+            (IDLE_SHADE, text_opacity),
         )):
             mask = layer == i
             used = np.isin(np.arange(256), scene.pixels[mask])
@@ -292,8 +292,10 @@ class IdlePage:
             moved_to = len(colors) + np.cumsum(used) - 1
             cycles += [cycle._replace(start=int(moved_to[cycle.start])) for cycle in used_cycles]
             pixels[mask] = moved_to[scene.pixels[mask]]
-            opacity[len(colors) : len(colors) + np.count_nonzero(used)] = layer_opacity
-            colors.extend(layer_colors[used])
+            entries = slice(len(colors), len(colors) + np.count_nonzero(used))
+            shade[entries] = layer_shade
+            opacity[entries] = layer_opacity
+            colors.extend(scene.palette[used])
         assert len(colors) <= 256 - MIN_STATUSLINE_COLORS, "too many colors"
 
         if statusline is not None:
@@ -304,7 +306,7 @@ class IdlePage:
         palette = np.zeros((256, 3), dtype=np.uint8)
         palette[: len(colors)] = np.round(colors)
         self.image = IndexedImage(
-            pixels, palette, tuple(cycles),
+            pixels, palette, tuple(cycles), shade,
             Overlay(ImageColor.getrgb(TEXT), opacity), Blur(IDLE_SHADE_TOP, height, *blur),
         )
 
