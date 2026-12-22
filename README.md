@@ -43,3 +43,7 @@ Everything sent in both directions is encrypted with a key from `statuspanel.key
 the first build and compiled into the firmware, so every computer that uses the panel needs a copy of
 that file. Delete it, build and flash to change the key. It's stored in the flash as is, so someone
 who can connect to the board's USB port can read it.
+
+## License
+
+[MIT](LICENSE), except for the Nunito font in `client/fonts`, which has [its own license](client/fonts/OFL.txt).
