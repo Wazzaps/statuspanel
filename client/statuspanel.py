@@ -28,7 +28,7 @@ from PIL import Image, ImageColor
 KEY_FILE = Path(__file__).parent.parent / "statuspanel.key"
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
@@ -39,7 +39,7 @@ HELLO = struct.Struct("<B16s32s")  # type, nonce, proof
 WELCOME = struct.Struct("<BHHI")  # type, width, height, max image size
 SEALED_OVERHEAD = 4 + 16  # Counter and tag
 # type, id, format, width, height, header height, view, background, size, crc
-IMAGE_BEGIN = struct.Struct("<BBBHHHBHBHII")
+IMAGE_BEGIN = struct.Struct("<BBBHHHBHBHBII")
 OVERLAY_AND_BLUR = struct.Struct("<3s256sHHBB")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
@@ -144,6 +144,8 @@ class Transition(NamedTuple):
 
     wipe: Wipe
     seconds: float
+    blur: bool = True
+    """Without it a transition between blurred images is much smoother, and the blur grows back at the end"""
 
 
 class Drag(NamedTuple):
@@ -400,6 +402,7 @@ class Panel:
                 background,
                 transition.wipe if transition is not None else 0,
                 round(transition.seconds * 1000) if transition is not None else 0,
+                transition is None or transition.blur,
                 len(data),
                 zlib.crc32(data),
             )

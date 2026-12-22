@@ -28,7 +28,9 @@ import art
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
-from statuspanel import Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Transition, Wipe, encode_image
+from statuspanel import (
+    Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Transition, Wipe, encode_image
+)
 
 log = logging.getLogger("desk")
 
@@ -65,7 +67,8 @@ IDLE_VIEW = 255  # The rest are for pages
 IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
 IDLE_SHADE = 0.32
 IDLE_SHADE_TOP = 290
-IDLE_BLUR = (8, 8)  # Width and height at the bottom, it grows along the same part. Any blur makes the panel draw at 28 FPS and not 56
+# Width and height at the bottom, it grows along the same part. Any blur makes the panel draw at 28 FPS and not 56
+IDLE_BLUR = (8, 8)
 IDLE_SHADE_FADE = 80  # Height of the gradual part
 MIN_STATUSLINE_COLORS = 16
 STATUSLINE_HEIGHT = 42
@@ -335,7 +338,7 @@ class Desk:
         self.blur = IDLE_BLUR
         self._manual_transition: Transition | None = None  # Set when the next change of the art comes from a swipe
         self.scene_offset = 0  # From swiping, the art still changes every hour
-        self._last_touch = time.monotonic()
+        self._last_touch = -float("inf")  # Start with the minimal view
         self.page = self.home
         self.view = 0
         self.header_height = 0
@@ -361,7 +364,7 @@ class Desk:
         right, down = drag.end_x - drag.start_x, drag.end_y - drag.start_y
         if isinstance(page, IdlePage) and abs(right) > MIN_SWIPE and abs(right) > abs(down):
             self.scene_offset += 1 if right < 0 else -1
-            self._manual_transition = Transition(Wipe.LEFT if right < 0 else Wipe.RIGHT, SWIPE_TRANSITION_TIME)
+            self._manual_transition = Transition(Wipe.LEFT if right < 0 else Wipe.RIGHT, SWIPE_TRANSITION_TIME, blur=False)
             return  # Without waking up
 
         self.touch()
@@ -370,7 +373,7 @@ class Desk:
             and drag.start_y < SIZE / 4 and down > MIN_SWIPE and down > abs(right)
         ):
             self._last_touch = -float("inf")
-            self._manual_transition = Transition(Wipe.DOWN, PULL_DOWN_TRANSITION_TIME)
+            self._manual_transition = Transition(Wipe.DOWN, PULL_DOWN_TRANSITION_TIME, blur=False)
 
     def transition(self, last: Canvas | IdlePage | None, page: Canvas | IdlePage) -> Transition | None:
         """How to replace the last page. Only the art is slow, anything else should react right away."""

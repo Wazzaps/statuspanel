@@ -18,8 +18,6 @@ _Static_assert(LCD_WIDTH * sizeof(uint16_t) <= DECOMPRESSOR_MAX_GET, "a row must
 /** Enough for two screens with 8 bits per pixel */
 #define MAX_DECOMPRESSED_SIZE (2 * LCD_WIDTH * LCD_HEIGHT)
 
-#define MAX_BLUR 8
-
 /** See `widen` */
 #define WIDE_MASK 0x07e0f81f
 /** The lowest bit of every color */
@@ -72,8 +70,8 @@ bool image_parse(image_t* image) {
         if (image->size < header_size) {
             return false;
         }
-        if (header->blur_width < 1 || header->blur_width > MAX_BLUR ||
-            header->blur_height < 1 || header->blur_height > MAX_BLUR ||
+        if (header->blur_width < 1 || header->blur_width > IMAGE_MAX_BLUR ||
+            header->blur_height < 1 || header->blur_height > IMAGE_MAX_BLUR ||
             header->blur_start > header->blur_end || header->blur_end > image->height) {
             return false;
         }
@@ -255,6 +253,7 @@ typedef struct {
 
     // For blurring, only if `blurred` is set
     bool blurred;
+    int max_blur;
     /** Without the overlay */
     uint32_t wide_palette[256];
     uint32_t wide_overlay;
@@ -280,7 +279,7 @@ typedef struct {
     const uint8_t* indexes;
 } row_t;
 
-static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t time) {
+static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t time, int max_blur) {
     rows->image = image;
     rows->scroll = scroll;
     rows->indexed = image != NULL && image->format == FORMAT_INDEXED;
@@ -293,7 +292,8 @@ static void rows_init(rows_t* rows, const image_t* image, int scroll, int64_t ti
             rows->wide_palette[i] = widen(rows->palette[i]);
             rows->palette[i] = narrow(mix(rows->wide_palette[i], rows->wide_overlay, header->overlay_opacity[i]));
         }
-        rows->blurred = image->pixels != NULL && image->width == LCD_WIDTH &&
+        rows->max_blur = max_blur;
+        rows->blurred = max_blur > 1 && image->pixels != NULL && image->width == LCD_WIDTH &&
             (header->blur_width > 1 || header->blur_height > 1);
         rows->sum_size = 0;
     } else {
@@ -353,14 +353,14 @@ static int blur_size_at(const indexed_header_t* header, int image_row, int max) 
 /** The average of a square around every pixel. Uses running sums, so the size almost doesn't matter */
 static const uint16_t* blur_row(rows_t* rows, int image_row) {
     // With space for the pixels that are outside of the image
-    static uint32_t padded[MAX_BLUR + LCD_WIDTH + MAX_BLUR];
-    uint32_t* line = padded + MAX_BLUR;
+    static uint32_t padded[IMAGE_MAX_BLUR + LCD_WIDTH + IMAGE_MAX_BLUR];
+    uint32_t* line = padded + IMAGE_MAX_BLUR;
 
     const indexed_header_t* header = rows->image->indexed_header;
     const uint8_t* indexes = get_indexes(rows, image_row);
     uint16_t* out = rows->blurred_row;
-    const int width = blur_size_at(header, image_row, header->blur_width);
-    const int height = blur_size_at(header, image_row, header->blur_height);
+    const int width = blur_size_at(header, image_row, MIN(header->blur_width, rows->max_blur));
+    const int height = blur_size_at(header, image_row, MIN(header->blur_height, rows->max_blur));
 
     if (height > 1) {
         sum_columns(rows, image_row, height);
@@ -374,7 +374,7 @@ static const uint16_t* blur_row(rows_t* rows, int image_row) {
     }
 
     if (width > 1) {
-        for (int i = 0; i < MAX_BLUR; i++) {
+        for (int i = 0; i < IMAGE_MAX_BLUR; i++) {
             line[-1 - i] = line[0];
             line[LCD_WIDTH + i] = line[LCD_WIDTH - 1];
         }
@@ -495,13 +495,13 @@ static void put_blended_part(
     framebuffer_put_part(blended, start, end);
 }
 
-static void render_transition(rows_t* to, const image_transition_t* transition, int64_t time) {
+static void render_transition(rows_t* to, const image_transition_t* transition, int64_t time, int max_blur) {
     static rows_t from_rows;
     static uint32_t wide_from[256];
     static uint32_t wide_to[256];
     static uint8_t amounts[LCD_WIDTH];
     rows_t* from = &from_rows;
-    rows_init(from, transition->from, transition->from_scroll, time);
+    rows_init(from, transition->from, transition->from_scroll, time, max_blur);
     for (int i = 0; i < 256; i++) {
         wide_from[i] = widen(from->palette[i]);
         wide_to[i] = widen(to->palette[i]);
@@ -544,13 +544,13 @@ static void render_transition(rows_t* to, const image_transition_t* transition, 
 }
 
 void image_render(const image_t* image, uint16_t* framebuffer, int scroll, int64_t time,
-    const image_transition_t* transition) {
+    const image_transition_t* transition, int max_blur) {
     static rows_t rows;
-    rows_init(&rows, image, scroll, time);
+    rows_init(&rows, image, scroll, time, max_blur);
 
     framebuffer_begin(framebuffer);
     if (transition != NULL) {
-        render_transition(&rows, transition, time);
+        render_transition(&rows, transition, time, max_blur);
     } else {
         for (int y = 0; y < LCD_HEIGHT; y++) {
             put_part(&rows, rows_get(&rows, y), 0, LCD_WIDTH);

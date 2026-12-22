@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 6
+#define PROTOCOL_VERSION 7
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -132,6 +132,8 @@ typedef struct __attribute__((packed)) {
      */
     uint8_t transition;
     uint16_t transition_duration;
+    /** Whether to blur during the transition. It's smoother without, and then the blur grows back at the end */
+    uint8_t transition_blur;
     /** Size of the compressed data, and its CRC32 (the zlib one) */
     uint32_t size;
     uint32_t crc;

@@ -28,6 +28,9 @@
 #define SCROLLBAR_MARGIN 3
 #define SCROLLBAR_MIN_HEIGHT 32
 
+/** When the blur grows back after a transition without it, it takes this long for every pixel of its size */
+#define BLUR_GROWTH_US (50 * 1000)
+
 #define STATS_INTERVAL_US (10 * 1000 * 1000)
 
 /** The newest image that the render task didn't pick up yet */
@@ -142,6 +145,8 @@ static void renderer_task(void* arg) {
     image_transition_t transition = {0};
     int64_t transition_start = 0;
     int64_t transition_duration = 0;
+    /** Not blurred until this time */
+    int64_t blur_after = 0;
 
     unsigned update_count = 0;
     int64_t last_update = esp_timer_get_time();
@@ -178,6 +183,7 @@ static void renderer_task(void* arg) {
                 transition.type = new_image->transition;
                 transition_start = esp_timer_get_time();
                 transition_duration = new_image->transition_duration * 1000LL;
+                blur_after = animate && !new_image->transition_blur ? transition_start + transition_duration : 0;
             }
             image_free(image);
             image = new_image;
@@ -215,8 +221,11 @@ static void renderer_task(void* arg) {
                 transition.from = NULL;
             }
         }
+        int64_t blur_time = render_start - blur_after;
+        int max_blur = blur_time < 0 ? 1 :
+            blur_time < IMAGE_MAX_BLUR * BLUR_GROWTH_US ? 1 + blur_time / BLUR_GROWTH_US : IMAGE_MAX_BLUR;
         image_render(image, framebuffers[back], scroll, render_start / 1000,
-            transition.from != NULL ? &transition : NULL);
+            transition.from != NULL ? &transition : NULL, max_blur);
         if (image != NULL && show_scrollbar) {
             draw_scrollbar(framebuffers[back], image, scroll);
         }
