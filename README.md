@@ -1,0 +1,21 @@
+# statuspanel
+
+A 480x480 ESP32-S3 touch panel that shows images sent by a computer over BLE, and reports
+back where it was clicked.
+
+    ./idf.sh flash            # build and flash, add `monitor` to see the logs
+    ./client/demo.py -v       # needs uv, keeps a small dashboard up to date
+
+The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
+`.esp/`, about 4GB. Any other `idf.py` command works through it as well.
+
+- `firmware/` keeps the last image compressed in PSRAM, and decompresses it again for every
+  frame. The messages are described in `firmware/main/protocol/protocol.h`.
+- `client/statuspanel.py` is the library: `Panel.connect()`, `panel.show(image)` and
+  `panel.on_click`. `client/demo.py` is an example of using it.
+
+Images are compressed with heatshrink, which only sees about one row back. Flat colors and
+text without anti-aliasing work best: these are a few KB and get redrawn at the full 56 fps.
+Noisy images work, but take seconds to send and are redrawn slower.
+
+There is no pairing, anyone in range can connect while no other client is.

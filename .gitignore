@@ -1,0 +1,10 @@
+# ESP-IDF + toolchain, bootstrapped by ./idf.sh
+/.esp/
+/firmware/build/
+/firmware/managed_components/
+/firmware/sdkconfig
+/firmware/sdkconfig.old
+__pycache__/
+.venv/
+.idea/
+.vscode/

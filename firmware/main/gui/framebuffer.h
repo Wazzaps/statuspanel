@@ -1,0 +1,21 @@
+#pragma once
+
+#include <stdint.h>
+
+/**
+ * Fast writing to a framebuffer in PSRAM. Rows are collected in internal memory and
+ * copied by the DMA in the background, since the CPU spends most of the frame
+ * waiting for the PSRAM when writing to it directly.
+ */
+
+/** Call once, from the task that is going to draw */
+void framebuffer_init(void);
+
+/** Start drawing. After this put exactly LCD_HEIGHT rows, then call `framebuffer_end` */
+void framebuffer_begin(uint16_t* framebuffer);
+
+/** Put the next row of LCD_WIDTH pixels, from top to bottom. Must be aligned to 4 bytes */
+void framebuffer_put_row(const uint16_t* row);
+
+/** Wait until everything is really in the framebuffer */
+void framebuffer_end(void);

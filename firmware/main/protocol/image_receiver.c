@@ -1,0 +1,97 @@
+#include "image_receiver.h"
+
+#include <esp_log.h>
+#include <esp_rom_crc.h>
+
+#include "ble.h"
+#include "gui/renderer.h"
+#include "protocol.h"
+
+#define TAG "receiver"
+
+/** The image being received, NULL if there is none */
+static image_t* m_image = NULL;
+static size_t m_received = 0;
+static uint32_t m_expected_crc = 0;
+
+void image_receiver_reset(void) {
+    image_free(m_image);
+    m_image = NULL;
+}
+
+static void send_result(uint8_t image_id, uint8_t result) {
+    if (result != RESULT_OK) {
+        ESP_LOGW(TAG, "image %u failed: %u", image_id, result);
+    }
+    msg_image_result_t message = {
+        .type = MSG_IMAGE_RESULT,
+        .image_id = image_id,
+        .result = result,
+    };
+    ble_send_event(&message, sizeof(message));
+}
+
+static void handle_begin(const struct os_mbuf* message) {
+    image_receiver_reset();
+
+    msg_image_begin_t begin = {0};
+    if (os_mbuf_copydata(message, 0, sizeof(begin), &begin) != 0 ||
+        begin.format != FORMAT_BGR565_HEATSHRINK_10_9 ||
+        begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
+        begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
+        send_result(begin.image_id, RESULT_BAD_REQUEST);
+        return;
+    }
+
+    m_image = image_alloc(begin.size);
+    if (m_image == NULL) {
+        send_result(begin.image_id, RESULT_NO_MEMORY);
+        return;
+    }
+    m_image->id = begin.image_id;
+    m_image->width = begin.width;
+    m_image->height = begin.height;
+    m_expected_crc = begin.crc;
+    m_received = 0;
+}
+
+static void handle_data(const struct os_mbuf* message) {
+    msg_image_data_t header;
+    if (os_mbuf_copydata(message, 0, sizeof(header), &header) != 0) {
+        return;
+    }
+    if (m_image == NULL || header.image_id != m_image->id) {
+        // Leftovers of an image that already failed, the client was told about it
+        return;
+    }
+
+    size_t size = OS_MBUF_PKTLEN(message) - sizeof(header);
+    if (header.offset != m_received || size > m_image->size - m_received) {
+        image_receiver_reset();
+        send_result(header.image_id, RESULT_DATA_LOST);
+        return;
+    }
+    os_mbuf_copydata(message, sizeof(header), size, m_image->data + m_received);
+    m_received += size;
+
+    if (m_received == m_image->size) {
+        if (esp_rom_crc32_le(0, m_image->data, m_image->size) != m_expected_crc) {
+            image_receiver_reset();
+            send_result(header.image_id, RESULT_BAD_CRC);
+            return;
+        }
+        renderer_set_image(m_image);
+        m_image = NULL;
+        send_result(header.image_id, RESULT_OK);
+    }
+}
+
+void image_receiver_handle(const struct os_mbuf* message) {
+    uint8_t type = 0;
+    os_mbuf_copydata(message, 0, sizeof(type), &type);
+    switch (type) {
+        case MSG_IMAGE_BEGIN: handle_begin(message); break;
+        case MSG_IMAGE_DATA: handle_data(message); break;
+        default: ESP_LOGW(TAG, "unknown message type %u", type); break;
+    }
+}
