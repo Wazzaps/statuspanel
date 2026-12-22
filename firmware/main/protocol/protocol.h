@@ -22,7 +22,7 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 5
+#define PROTOCOL_VERSION 6
 
 #define SESSION_NONCE_SIZE 16
 #define SEALED_TAG_SIZE 16
@@ -152,6 +152,17 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     /** Red, green, blue */
     uint8_t palette[256][3];
+    /** Mixed over the image at the end, so it's not blurred. How much depends on the palette entry, from 0 to 32 */
+    uint8_t overlay_color[3];
+    uint8_t overlay_opacity[256];
+    /**
+     * Rows from `blur_start` until before `blur_end` are blurred. It gets bigger on the way down, from a
+     * single pixel to the given size, which is up to 8. A size of 1 doesn't blur in that direction.
+     */
+    uint16_t blur_start;
+    uint16_t blur_end;
+    uint8_t blur_width;
+    uint8_t blur_height;
     uint8_t cycle_count;
     palette_cycle_t cycles[];
 } indexed_header_t;

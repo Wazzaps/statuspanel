@@ -28,7 +28,7 @@ import art
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
-from statuspanel import Click, Drag, EncodedImage, IndexedImage, Panel, PanelError, Transition, Wipe, encode_image
+from statuspanel import Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Transition, Wipe, encode_image
 
 log = logging.getLogger("desk")
 
@@ -65,6 +65,7 @@ IDLE_VIEW = 255  # The rest are for pages
 IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
 IDLE_SHADE = 0.32
 IDLE_SHADE_TOP = 290
+IDLE_BLUR = (8, 8)  # Width and height at the bottom, it grows along the same part. Any blur makes the panel draw at 28 FPS and not 56
 IDLE_SHADE_FADE = 80  # Height of the gradual part
 MIN_STATUSLINE_COLORS = 16
 STATUSLINE_HEIGHT = 42
@@ -241,12 +242,12 @@ def paint_pull_request_icon(draw: ImageDraw.ImageDraw, scale: int) -> None:
 class IdlePage:
     """An animated scene, with some text blended over it and optionally a statusline at the bottom.
 
-    The panel moves the colors in the palette to animate the scene. For things to be transparent they need copies of
-    these colors, blended with something else, which move in the same way. There isn't enough space for copies of
-    everything, so each layer only gets the colors that it covers. The statusline gets the ones that are left.
+    The panel moves the colors in the palette to animate the scene. The dark part needs a copy of these
+    colors, and the text another one, to tell the panel to mix it in there after blurring. There isn't enough space
+    for copies of everything, so each layer only gets the colors that it covers. The statusline gets the ones that are left.
     """
 
-    def __init__(self, scene: IndexedImage, text: Image.Image, statusline: Canvas | None):
+    def __init__(self, scene: IndexedImage, text: Image.Image, statusline: Canvas | None, blur: tuple[int, int]):
         """`text` is a mask with the size of the screen."""
         self.scene = scene
         self.statusline = statusline
@@ -259,17 +260,17 @@ class IdlePage:
         layer = (art.Y - IDLE_SHADE_TOP) / IDLE_SHADE_FADE > art.DITHER
         layer = np.where(text_level > 0, text_level + 1, layer)
         layer[height:] = -1
-        text_color = np.array(ImageColor.getrgb(TEXT))
         shaded = scene.palette * (1 - IDLE_SHADE)
 
         pixels = np.zeros((SIZE, SIZE), dtype=np.uint8)
         colors: list[np.ndarray] = []
+        opacity = np.zeros(256)
         cycles = []
-        for i, layer_colors in enumerate((
-            scene.palette,
-            shaded,
-            shaded * (1 - text_opacity / 2) + text_color * text_opacity / 2,
-            shaded * (1 - text_opacity) + text_color * text_opacity,
+        for i, (layer_colors, layer_opacity) in enumerate((
+            (scene.palette, 0),
+            (shaded, 0),
+            (shaded, text_opacity / 2),
+            (shaded, text_opacity),
         )):
             mask = layer == i
             used = np.isin(np.arange(256), scene.pixels[mask])
@@ -279,6 +280,7 @@ class IdlePage:
             moved_to = len(colors) + np.cumsum(used) - 1
             cycles += [cycle._replace(start=int(moved_to[cycle.start])) for cycle in used_cycles]
             pixels[mask] = moved_to[scene.pixels[mask]]
+            opacity[len(colors) : len(colors) + np.count_nonzero(used)] = layer_opacity
             colors.extend(layer_colors[used])
         assert len(colors) <= 256 - MIN_STATUSLINE_COLORS, "too many colors"
 
@@ -289,7 +291,10 @@ class IdlePage:
 
         palette = np.zeros((256, 3), dtype=np.uint8)
         palette[: len(colors)] = np.round(colors)
-        self.image = IndexedImage(pixels, palette, tuple(cycles))
+        self.image = IndexedImage(
+            pixels, palette, tuple(cycles),
+            Overlay(ImageColor.getrgb(TEXT), opacity), Blur(IDLE_SHADE_TOP, height, *blur),
+        )
 
     def encode(self) -> EncodedImage:
         return self.image.encode()
@@ -327,6 +332,7 @@ class Desk:
         self.open_url = open_url
         self.idle_after = idle_after
         self.scene = scene
+        self.blur = IDLE_BLUR
         self._manual_transition: Transition | None = None  # Set when the next change of the art comes from a swipe
         self.scene_offset = 0  # From swiping, the art still changes every hour
         self._last_touch = time.monotonic()
@@ -404,7 +410,7 @@ class Desk:
         names = list(art.SCENES)
         current = names.index(self.scene or art.scene_name_at(now))
         scene = art.get_scene(names[(current + self.scene_offset) % len(names)])
-        return IdlePage(scene, text, self._statusline(now))
+        return IdlePage(scene, text, self._statusline(now), self.blur)
 
     def _statusline(self, now: datetime) -> Canvas | None:
         """Only what needs my attention, like the statusline of a terminal. None if there is nothing."""
@@ -780,6 +786,10 @@ async def main() -> None:
         help="show the minimal view when not touched for this long (default: %(default)s)",
     )
     parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of changing every hour")
+    parser.add_argument(
+        "--blur", metavar="SIZE", nargs=2, type=int, choices=range(1, 9), default=IDLE_BLUR,
+        help="width and height of the blur at the bottom of the art, 1 is none (default: 8 8)",
+    )
     parser.add_argument("--no-open", action="store_true", help="only log the links that would be opened")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every update and click")
     args = parser.parse_args()
@@ -793,6 +803,7 @@ async def main() -> None:
             asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
 
     desk = Desk(MockData(), open_url, args.idle_after, args.scene)
+    desk.blur = tuple(args.blur)
     if args.preview is not None:
         save_previews(desk, args.preview)
         return
