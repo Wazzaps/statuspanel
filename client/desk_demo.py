@@ -71,6 +71,7 @@ PULL_DOWN_TRANSITION_TIME = 0.4
 PAGE_TRANSITION_TIME = 0.08
 
 IDLE_AFTER = 60
+LOCKED_IDLE_AFTER = 5
 IDLE_VIEW = 255  # The rest are for pages
 IDLE_OPTIONS = {"view": IDLE_VIEW, "background": BACKGROUND}
 IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
@@ -340,12 +341,14 @@ class Desk:
     """All of the pages, and which one is open."""
 
     def __init__(
-        self, data: MockData, open_url: Callable[[str], None], idle_after: float = IDLE_AFTER, scene: str | None = None
+        self, data: MockData, open_url: Callable[[str], None], idle_after: float = IDLE_AFTER, scene: str | None = None,
+        locked: bool = False,
     ):
         self.data = data
         self.open_url = open_url
         self.idle_after = idle_after
         self.scene = scene
+        self.locked = locked
         self.blur = IDLE_BLUR
         self._manual_transition: Transition | None = None  # Set when the next change of the art comes from a swipe
         self.scene_offset = 0  # From swiping, the art still changes every hour
@@ -492,11 +495,32 @@ class Desk:
             left = end + arrow + 8
             canvas.text(left, middle, meeting.title, 20, TEXT, SEMIBOLD, anchor="lm", max_width=left_end - 2 - left)
             canvas.on_click((0, 0, left_end, height), lambda: self.go(self.meetings))
+        if self.locked:
+            canvas.actions.clear()  # Only to look at
         return canvas
 
     # Home
 
+    def lock_screen(self) -> Canvas:
+        def paint_lock(draw: ImageDraw.ImageDraw, scale: int) -> None:
+            def box(*values: float) -> list[float]:
+                return [value * scale for value in values]
+
+            draw.arc(box(28, 4, 112, 88), 180, 360, 255, 15 * scale)
+            draw.rectangle(box(28, 46, 43, 90), 255)
+            draw.rectangle(box(97, 46, 112, 90), 255)
+            draw.rounded_rectangle(box(8, 76, 132, 172), 18 * scale, 255)
+            draw.ellipse(box(58, 102, 82, 126), 0)
+            draw.polygon(box(66, 118, 74, 118, 78, 148, 62, 148), 0)
+
+        canvas = Canvas(SIZE)
+        canvas.shape(SIZE // 2 - 70, 116, 140, 176, AMBER, paint_lock)
+        canvas.text(SIZE // 2, 348, "Locked", 44, TEXT, SEMIBOLD, anchor="mm")
+        return canvas
+
     def home(self) -> Canvas:
+        if self.locked:
+            return self.lock_screen()  # Nothing on it can be clicked, so there's no way to the other pages
         canvas = Canvas()
         now = datetime.now()
 
@@ -870,6 +894,7 @@ def save_previews(desk: Desk, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     pages = {
         "home": desk.home,
+        "locked": desk.lock_screen,
         "meetings": desk.meetings,
         "slack": desk.slack,
         "claude": desk.claude,
@@ -893,8 +918,11 @@ async def main() -> None:
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
     parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel")
     parser.add_argument(
-        "--idle-after", metavar="SECONDS", type=float, default=IDLE_AFTER,
-        help="show the minimal view when not touched for this long (default: %(default)s)",
+        "--idle-after", metavar="SECONDS", type=float,
+        help=f"show the minimal view when not touched for this long (default: {IDLE_AFTER}, or {LOCKED_IDLE_AFTER} with --locked)",
+    )
+    parser.add_argument(
+        "--locked", action="store_true", help="show a lock instead of the main page, and don't open any other page"
     )
     parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of changing every hour")
     parser.add_argument(
@@ -913,7 +941,10 @@ async def main() -> None:
         if not args.no_open:
             asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
 
-    desk = Desk(MockData(), open_url, args.idle_after, args.scene)
+    idle_after = args.idle_after
+    if idle_after is None:
+        idle_after = LOCKED_IDLE_AFTER if args.locked else IDLE_AFTER
+    desk = Desk(MockData(), open_url, idle_after, args.scene, args.locked)
     desk.blur = tuple(args.blur)
     if args.preview is not None:
         save_previews(desk, args.preview)
