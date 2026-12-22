@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "connecting.h"
 #include "drivers/lcd_panel.h"
 #include "framebuffer.h"
 #include "pull.h"
@@ -334,7 +335,10 @@ static void renderer_task(void* arg) {
         if (image != NULL && show_scrollbar) {
             draw_scrollbar(framebuffers[back], image, scroll);
         }
-        if (outdated) {
+        if (image == NULL) {
+            static const int64_t cycles = 54 * 1000 * 1000; // Whole ones, since floats aren't accurate for a long time
+            connecting_draw(framebuffers[back], render_start % cycles / 1e6f);
+        } else if (outdated) {
             framebuffer_fill_rect(framebuffers[back],
                 LCD_WIDTH - OUTDATED_WIDTH, 0, OUTDATED_WIDTH, OUTDATED_HEIGHT, OUTDATED_COLOR);
         }
