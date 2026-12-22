@@ -15,17 +15,18 @@ from typing import NamedTuple
 import heatshrink2
 import numpy as np
 from bleak import BleakClient, BleakScanner
-from PIL import Image
+from PIL import Image, ImageColor
 
 # Keep all of this in sync with firmware/main/protocol/protocol.h
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 SERVICE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170001"
 INFO_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170002"
 IMAGE_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170003"
 EVENT_UUID = "8d15d44a-0b4d-4df9-9ff8-a15047170004"
 
 INFO = struct.Struct("<BHHIH")  # version, width, height, max image size, max write size
-IMAGE_BEGIN = struct.Struct("<BBBHHII")  # type, id, format, width, height, size, crc
+# type, id, format, width, height, header height, view, background, size, crc
+IMAGE_BEGIN = struct.Struct("<BBBHHHBHII")
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
 CLICK = struct.Struct("<BBHH")  # type, id, x, y
@@ -55,16 +56,30 @@ class PanelError(Exception):
 class Click(NamedTuple):
     x: int
     y: int
+    """In the image, so it doesn't matter how far it was scrolled"""
     image_id: int
     """What `show` returned for the image that was on screen when clicked"""
 
 
-def encode_image(image: Image.Image) -> bytes:
+class EncodedImage(NamedTuple):
+    width: int
+    height: int
+    data: bytes
+
+
+def encode_color(color: str) -> int:
+    """Convert anything that PIL takes as a color to the panel's pixel format."""
+    r, g, b = ImageColor.getrgb(color)[:3]
+    return b >> 3 << 11 | g >> 2 << 5 | r >> 3
+
+
+def encode_image(image: Image.Image) -> EncodedImage:
     """Convert to the panel's pixel format (565, blue in the top bits) and compress."""
     rgb = np.asarray(image.convert("RGB"), dtype=np.uint16)
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     pixels = (b >> 3 << 11) | (g >> 2 << 5) | (r >> 3)
-    return heatshrink2.compress(pixels.astype("<u2").tobytes(), window_sz2=10, lookahead_sz2=9)
+    data = heatshrink2.compress(pixels.astype("<u2").tobytes(), window_sz2=10, lookahead_sz2=9)
+    return EncodedImage(image.width, image.height, data)
 
 
 class Panel:
@@ -115,18 +130,28 @@ class Panel:
     async def __aexit__(self, *_) -> None:
         await self._client.disconnect()
 
-    async def show(self, image: Image.Image) -> int:
-        """Show an image, returns its id once it is fully received by the panel."""
-        return await self.show_encoded(image.width, image.height, await asyncio.to_thread(encode_image, image))
+    async def show(
+        self,
+        image: Image.Image | EncodedImage,
+        *,
+        view: int = 0,
+        header_height: int = 0,
+        background: str = "black",
+    ) -> int:
+        """Show an image, returns its id once it is fully received by the panel.
 
-    async def show_encoded(self, width: int, height: int, data: bytes) -> int:
-        """Same as `show`, for something that already went through `encode_image`."""
-        if len(data) > self.max_image_size:
-            raise PanelError(f"image is too big, {len(data)} > {self.max_image_size} bytes")
+        An image that's taller than the screen can be scrolled, except for the top `header_height`
+        rows. The panel takes care of it, and only goes back to the top when `view` (0-255) changes.
+        `background` is for what the image doesn't cover, like when scrolling past the end.
+        """
+        if isinstance(image, Image.Image):
+            image = await asyncio.to_thread(encode_image, image)
+        if len(image.data) > self.max_image_size:
+            raise PanelError(f"image is too big, {len(image.data)} > {self.max_image_size} bytes")
         async with self._send_lock:
             for _ in range(SEND_ATTEMPTS):
                 image_id = next(self._ids)
-                result = await self._send(image_id, width, height, data)
+                result = await self._send(image_id, image, view, header_height, encode_color(background))
                 if result == RESULT_OK:
                     return image_id
                 if result not in RETRYABLE_RESULTS:
@@ -140,14 +165,24 @@ class Panel:
         """
         await self._write(bytes([MSG_KEEPALIVE]), response=True)
 
-    async def _send(self, image_id: int, width: int, height: int, data: bytes) -> int:
+    async def _send(self, image_id: int, image: EncodedImage, view: int, header_height: int, background: int) -> int:
+        data = image.data
         chunk_size = self._max_write_size - IMAGE_DATA.size
 
         future = asyncio.get_running_loop().create_future()
         self._result = (image_id, future)
         try:
             begin = IMAGE_BEGIN.pack(
-                MSG_IMAGE_BEGIN, image_id, FORMAT_BGR565_HEATSHRINK_10_9, width, height, len(data), zlib.crc32(data)
+                MSG_IMAGE_BEGIN,
+                image_id,
+                FORMAT_BGR565_HEATSHRINK_10_9,
+                image.width,
+                image.height,
+                header_height,
+                view,
+                background,
+                len(data),
+                zlib.crc32(data),
             )
             await self._write(begin)
             for offset in range(0, len(data), chunk_size):

@@ -110,14 +110,14 @@ async def run(panel: Panel, dashboard: Dashboard, interval: float) -> None:
         start = time.monotonic()
 
         image = dashboard.render(panel.width, panel.height)
-        data = await asyncio.to_thread(encode_image, image)
-        if data != shown:
+        encoded = await asyncio.to_thread(encode_image, image)
+        if encoded != shown:
             sent_at = time.monotonic()
-            await panel.show_encoded(image.width, image.height, data)
-            shown = data
+            await panel.show(encoded)
+            shown = encoded
             log.debug(
                 "sent %d bytes in %.0f ms (rendered and compressed in %.0f ms)",
-                len(data), (time.monotonic() - sent_at) * 1000, (sent_at - start) * 1000,
+                len(encoded.data), (time.monotonic() - sent_at) * 1000, (sent_at - start) * 1000,
             )
         elif start - sent_at > KEEPALIVE_INTERVAL:
             sent_at = start

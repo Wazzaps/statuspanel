@@ -14,10 +14,13 @@
  * When there is nothing new to show the computer should write a KEEPALIVE once in a
  * while instead, otherwise the panel marks what's on screen as outdated.
  */
-#define PROTOCOL_VERSION 1
+#define PROTOCOL_VERSION 2
 
 /** Enough for a full screen of incompressible data, heatshrink adds at most 1 bit per byte */
 #define MAX_IMAGE_SIZE (640 * 1024)
+
+/** Limits the time and memory it takes to prepare a scrollable image, this is about 18 screens */
+#define MAX_IMAGE_PIXELS (4 * 1024 * 1024)
 
 /** 8d15d44a-0b4d-4df9-9ff8-a15047170001, and so on. NimBLE wants them backwards */
 #define PROTOCOL_UUID(n) \
@@ -70,7 +73,17 @@ typedef struct __attribute__((packed)) {
     uint8_t image_id;
     uint8_t format;
     uint16_t width;
+    /** When it's taller than the screen it can be scrolled, the panel does that by itself */
     uint16_t height;
+    /** This many rows at the top stay in place while the rest scrolls under them */
+    uint16_t header_height;
+    /**
+     * Which page this is, any number. The scroll position is kept when the new
+     * image has the same one as the last, otherwise it goes back to the top.
+     */
+    uint8_t view;
+    /** Color for the parts of the screen that the image doesn't cover, same format as the pixels */
+    uint16_t background;
     /** Size of the compressed data, and its CRC32 (the zlib one) */
     uint32_t size;
     uint32_t crc;
@@ -94,6 +107,7 @@ typedef struct __attribute__((packed)) {
     uint8_t type;
     /** The image that was on screen when the finger went down */
     uint8_t image_id;
+    /** Position in the image, so scrolling is already taken into account */
     uint16_t x;
     uint16_t y;
 } msg_click_t;

@@ -17,6 +17,8 @@ void decompressor_init(decompressor_t* d, const uint8_t* input, size_t size) {
     d->write = DECOMPRESSOR_WINDOW_SIZE;
 }
 
+typedef uint32_t __attribute__((aligned(1), may_alias)) unaligned_uint32_t;
+
 /** Copy `size` bytes from `distance` bytes ago. These may overlap, which repeats the last `distance` bytes */
 static void copy_match(uint8_t* to, size_t distance, size_t size) {
     // Solid colors are most of a typical image, fill them a word at a time
@@ -38,6 +40,17 @@ static void copy_match(uint8_t* to, size_t distance, size_t size) {
         return;
     }
 
+    // Text is made of lots of short ones, calling memcpy for these takes longer than the copy itself.
+    // This may write a few bytes too many, but these are overwritten next. The CPU is fine with unaligned access.
+    if (distance >= sizeof(uint32_t) && size <= 32) {
+        const uint8_t* end = to + size;
+        do {
+            *(unaligned_uint32_t*)to = *(const unaligned_uint32_t*)(to - distance);
+            to += sizeof(uint32_t);
+        } while (to < end);
+        return;
+    }
+
     // Every copy doubles the amount that can be copied at once
     const uint8_t* from = to - distance;
     while (size > distance) {
@@ -49,23 +62,25 @@ static void copy_match(uint8_t* to, size_t distance, size_t size) {
     memcpy(to, from, size);
 }
 
-/** Decompress as much as fits. Only call once everything in the buffer was read */
+/** Decompress as much as fits. Returns false if there was nothing left */
 static bool refill(decompressor_t* d) {
     uint8_t* buffer = d->buffer;
-    size_t write = d->write;
 
-    // Go back to the start of the buffer, keeping only the window
-    if (write > DECOMPRESSOR_WINDOW_SIZE) {
-        memmove(buffer, buffer + write - DECOMPRESSOR_WINDOW_SIZE, DECOMPRESSOR_WINDOW_SIZE);
-        write = DECOMPRESSOR_WINDOW_SIZE;
-    }
-    d->read = write;
+    // Go back to the start of the buffer, keeping only the window and what wasn't read
+    // yet. Put it so that the next byte to be read is aligned, for `decompressor_get`.
+    size_t unread = d->write - d->read;
+    size_t keep = unread > DECOMPRESSOR_WINDOW_SIZE ? unread : DECOMPRESSOR_WINDOW_SIZE;
+    size_t start = (unread - keep) % 4;
+    memmove(buffer + start, buffer + d->write - keep, keep);
+    d->read = start + keep - unread;
+    size_t write = start + keep;
+    const size_t old_write = write;
 
     const uint8_t* input = d->input;
     uint32_t bits = d->bits;
     int bit_count = d->bit_count;
 
-    while (write <= DECOMPRESSOR_BUFFER_SIZE - MAX_MATCH_SIZE) {
+    while (write <= DECOMPRESSOR_BUFFER_SIZE - 4 - MAX_MATCH_SIZE) {
         // Have at least 25 bits, more than the longest token
         while (bit_count <= 24) {
             if (input < d->input_end) {
@@ -105,7 +120,7 @@ static bool refill(decompressor_t* d) {
     d->bits = bits;
     d->bit_count = bit_count;
     d->write = write;
-    return d->write > d->read;
+    return write > old_write;
 }
 
 bool decompressor_read(decompressor_t* d, uint8_t* out, size_t size) {
@@ -123,4 +138,51 @@ bool decompressor_read(decompressor_t* d, uint8_t* out, size_t size) {
         size -= count;
     }
     return true;
+}
+
+const uint8_t* decompressor_get(decompressor_t* d, size_t size) {
+    if (d->read % 4 != 0 || d->write - d->read < size) {
+        refill(d);
+        if (d->write - d->read < size) {
+            return NULL;
+        }
+    }
+    const uint8_t* result = d->buffer + d->read;
+    d->read += size;
+    return result;
+}
+
+size_t decompressor_make_checkpoints(decompressor_t* d, decompressor_checkpoint_t* checkpoints, size_t max_count, size_t interval) {
+    size_t count = 0;
+    size_t position = 0;
+    do {
+        // Everything was read at this point, so the window is just what's before `write`
+        if (count < max_count && position >= count * interval) {
+            decompressor_checkpoint_t* checkpoint = &checkpoints[count++];
+            checkpoint->position = position;
+            checkpoint->input = d->input;
+            checkpoint->input_end = d->input_end;
+            checkpoint->bits = d->bits;
+            checkpoint->bit_count = d->bit_count;
+            checkpoint->padding_bits = d->padding_bits;
+            memcpy(checkpoint->window, d->buffer + d->write - DECOMPRESSOR_WINDOW_SIZE, DECOMPRESSOR_WINDOW_SIZE);
+        }
+        if (!refill(d)) {
+            break;
+        }
+        position += d->write - d->read;
+        d->read = d->write;
+    } while (true);
+    return count;
+}
+
+void decompressor_resume(decompressor_t* d, const decompressor_checkpoint_t* checkpoint) {
+    d->input = checkpoint->input;
+    d->input_end = checkpoint->input_end;
+    d->bits = checkpoint->bits;
+    d->bit_count = checkpoint->bit_count;
+    d->padding_bits = checkpoint->padding_bits;
+    memcpy(d->buffer, checkpoint->window, DECOMPRESSOR_WINDOW_SIZE);
+    d->read = DECOMPRESSOR_WINDOW_SIZE;
+    d->write = DECOMPRESSOR_WINDOW_SIZE;
 }

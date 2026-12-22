@@ -1,6 +1,7 @@
 #include "renderer.h"
 
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
 #include <esp_log.h>
@@ -10,22 +11,40 @@
 
 #include "drivers/lcd_panel.h"
 #include "framebuffer.h"
+#include "scroll.h"
 
 #define TAG "renderer"
 
-#define BACKGROUND_COLOR 0x1082
 /** The mark for an outdated image, a red rectangle in the top right corner */
 #define OUTDATED_AFTER_US (30 * 1000 * 1000)
 #define OUTDATED_COLOR 0x001f
 #define OUTDATED_WIDTH 24
 #define OUTDATED_HEIGHT 16
 
+/** Shown while scrolling and shortly after */
+#define SCROLLBAR_SECONDS 0.8
+#define SCROLLBAR_COLOR 0x8410
+#define SCROLLBAR_WIDTH 4
+#define SCROLLBAR_MARGIN 3
+#define SCROLLBAR_MIN_HEIGHT 32
+
 #define STATS_INTERVAL_US (10 * 1000 * 1000)
 
 /** The newest image that the render task didn't pick up yet */
 static _Atomic(image_t*) m_pending_image = NULL;
 
-static atomic_uchar m_current_image_id = 0;
+/** Protects everything about scrolling and touch, these are used by both the render and the touch task */
+static portMUX_TYPE m_touch_lock = portMUX_INITIALIZER_UNLOCKED;
+static scroll_t m_scroll;
+/** What's on screen. Only the fields are valid, not the data */
+static image_t m_shown_image;
+static int m_shown_scroll;
+static bool m_pressed;
+static int m_press_x;
+static bool m_moved_sideways;
+/** Set when the finger goes down, `m_click_valid` is false if there was no image there */
+static click_t m_click;
+static bool m_click_valid;
 
 /** Changes on every new image or keepalive */
 static atomic_uint m_update_count = 0;
@@ -40,8 +59,52 @@ void renderer_keepalive(void) {
     atomic_fetch_add(&m_update_count, 1);
 }
 
-uint8_t renderer_current_image_id(void) {
-    return atomic_load(&m_current_image_id);
+static double now_seconds(void) {
+    return esp_timer_get_time() / 1e6;
+}
+
+void renderer_touch(int x, int y) {
+    double now = now_seconds();
+    taskENTER_CRITICAL(&m_touch_lock);
+    if (!m_pressed) {
+        m_pressed = true;
+        m_press_x = x;
+        m_moved_sideways = false;
+        int row = image_row_at(&m_shown_image, y, m_shown_scroll);
+        m_click_valid = row >= 0 && x < m_shown_image.width;
+        m_click = (click_t){ .image_id = m_shown_image.id, .x = x, .y = row };
+    } else if (abs(x - m_press_x) > SCROLL_CLICK_MAX_MOVEMENT) {
+        m_moved_sideways = true;
+    }
+    scroll_touch(&m_scroll, y, now);
+    taskEXIT_CRITICAL(&m_touch_lock);
+}
+
+bool renderer_release(click_t* click) {
+    double now = now_seconds();
+    taskENTER_CRITICAL(&m_touch_lock);
+    bool is_click = scroll_release(&m_scroll, now) && m_click_valid && !m_moved_sideways;
+    m_pressed = false;
+    *click = m_click;
+    taskEXIT_CRITICAL(&m_touch_lock);
+    return is_click;
+}
+
+static void draw_scrollbar(uint16_t* framebuffer, const image_t* image, int scroll) {
+    int max_scroll = image_max_scroll(image);
+    int track = LCD_HEIGHT - image->header_height - 2 * SCROLLBAR_MARGIN;
+    if (max_scroll == 0 || track <= SCROLLBAR_MIN_HEIGHT) {
+        return;
+    }
+    int height = track * (LCD_HEIGHT - image->header_height) / (image->height - image->header_height);
+    if (height < SCROLLBAR_MIN_HEIGHT) {
+        height = SCROLLBAR_MIN_HEIGHT;
+    }
+    scroll = scroll < 0 ? 0 : scroll > max_scroll ? max_scroll : scroll;
+    framebuffer_fill_rect(framebuffer,
+        LCD_WIDTH - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN,
+        image->header_height + SCROLLBAR_MARGIN + (track - height) * scroll / max_scroll,
+        SCROLLBAR_WIDTH, height, SCROLLBAR_COLOR);
 }
 
 /**
@@ -75,16 +138,32 @@ static void renderer_task(void* arg) {
     int64_t last_update = esp_timer_get_time();
     bool outdated = false;
 
+    double last_frame = now_seconds();
+
     int64_t stats_start = esp_timer_get_time();
     int64_t render_time = 0;
     int frames = 0;
 
     for (;;) {
         image_t* new_image = atomic_exchange(&m_pending_image, NULL);
+        bool new_view = new_image != NULL && (image == NULL || image->view != new_image->view);
         if (new_image != NULL) {
             image_free(image);
             image = new_image;
         }
+
+        double now = now_seconds();
+        taskENTER_CRITICAL(&m_touch_lock);
+        if (new_image != NULL) {
+            scroll_set_max(&m_scroll, image_max_scroll(image), new_view);
+            if (new_view) {
+                m_scroll.moved_time = now; // Show the scrollbar, as a hint that there is more
+            }
+        }
+        int scroll = scroll_update(&m_scroll, now, (float)(now - last_frame));
+        bool show_scrollbar = now - m_scroll.moved_time < SCROLLBAR_SECONDS;
+        taskEXIT_CRITICAL(&m_touch_lock);
+        last_frame = now;
 
         int64_t render_start = esp_timer_get_time();
         unsigned new_update_count = atomic_load(&m_update_count);
@@ -98,7 +177,10 @@ static void renderer_task(void* arg) {
             ESP_LOGI(TAG, "%s", outdated ? "no updates, image is outdated" : "image is up to date again");
         }
 
-        image_render(image, framebuffers[back], 0, 0, BACKGROUND_COLOR);
+        image_render(image, framebuffers[back], scroll);
+        if (image != NULL && show_scrollbar) {
+            draw_scrollbar(framebuffers[back], image, scroll);
+        }
         if (outdated) {
             framebuffer_fill_rect(framebuffers[back],
                 LCD_WIDTH - OUTDATED_WIDTH, 0, OUTDATED_WIDTH, OUTDATED_HEIGHT, OUTDATED_COLOR);
@@ -112,7 +194,13 @@ static void renderer_task(void* arg) {
         ulTaskNotifyTake(pdTRUE, 0); // forget about frames that ended while drawing
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         back = !back;
-        atomic_store(&m_current_image_id, image != NULL ? image->id : 0);
+
+        taskENTER_CRITICAL(&m_touch_lock);
+        if (image != NULL) {
+            m_shown_image = *image;
+        }
+        m_shown_scroll = scroll;
+        taskEXIT_CRITICAL(&m_touch_lock);
 
         int64_t elapsed = esp_timer_get_time() - stats_start;
         if (elapsed >= STATS_INTERVAL_US) {

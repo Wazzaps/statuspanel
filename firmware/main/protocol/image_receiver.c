@@ -4,6 +4,7 @@
 #include <esp_rom_crc.h>
 
 #include "ble.h"
+#include "drivers/lcd_panel.h"
 #include "gui/renderer.h"
 #include "protocol.h"
 
@@ -38,7 +39,8 @@ static void handle_begin(const struct os_mbuf* message) {
     if (os_mbuf_copydata(message, 0, sizeof(begin), &begin) != 0 ||
         begin.format != FORMAT_BGR565_HEATSHRINK_10_9 ||
         begin.image_id == 0 || begin.width == 0 || begin.height == 0 ||
-        begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
+        (uint32_t)begin.width * begin.height > MAX_IMAGE_PIXELS ||
+        begin.header_height > LCD_HEIGHT || begin.size == 0 || begin.size > MAX_IMAGE_SIZE) {
         send_result(begin.image_id, RESULT_BAD_REQUEST);
         return;
     }
@@ -51,6 +53,9 @@ static void handle_begin(const struct os_mbuf* message) {
     m_image->id = begin.image_id;
     m_image->width = begin.width;
     m_image->height = begin.height;
+    m_image->header_height = begin.header_height;
+    m_image->view = begin.view;
+    m_image->background = begin.background;
     m_expected_crc = begin.crc;
     m_received = 0;
 }
@@ -78,6 +83,11 @@ static void handle_data(const struct os_mbuf* message) {
         if (esp_rom_crc32_le(0, m_image->data, m_image->size) != m_expected_crc) {
             image_receiver_reset();
             send_result(header.image_id, RESULT_BAD_CRC);
+            return;
+        }
+        if (!image_prepare(m_image)) {
+            image_receiver_reset();
+            send_result(header.image_id, RESULT_NO_MEMORY);
             return;
         }
         renderer_set_image(m_image);

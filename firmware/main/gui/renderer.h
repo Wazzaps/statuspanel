@@ -17,5 +17,15 @@ void renderer_set_image(image_t* image);
  */
 void renderer_keepalive(void);
 
-/** The id of the image currently on screen, 0 if there is none */
-uint8_t renderer_current_image_id(void);
+typedef struct {
+    /** What was on screen when the finger went down, and where in that image it was */
+    uint8_t image_id;
+    uint16_t x;
+    uint16_t y;
+} click_t;
+
+/** Tell where the finger is, for scrolling. Call this for every reading from the touch controller */
+void renderer_touch(int x, int y);
+
+/** The finger was lifted. Returns true if that was a click on the image, and not scrolling */
+bool renderer_release(click_t* click);
