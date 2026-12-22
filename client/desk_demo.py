@@ -1,0 +1,578 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["bleak>=1.0", "heatshrink2>=0.13", "numpy", "pillow>=10.1"]
+# ///
+"""A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
+
+Click a card to see more. Lists are scrolled by the panel itself. The data is made up, see desk_data.py.
+"""
+
+import argparse
+import asyncio
+import logging
+import time
+import webbrowser
+from collections import OrderedDict
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from functools import cache
+from pathlib import Path
+
+from bleak.exc import BleakError
+from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+from desk_data import (
+    Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
+)
+from statuspanel import Click, Panel, PanelError, encode_image
+
+log = logging.getLogger("desk")
+
+FONT = Path(__file__).parent / "fonts" / "Nunito.ttf"
+REGULAR, SEMIBOLD, BOLD = 500, 650, 800
+
+BACKGROUND = "#241b18"
+CARD = "#34281f"
+RAISED = "#4a382b"  # On top of a card
+TEXT = "#f8ecdd"
+MUTED = "#b8a08c"
+FAINT = "#7d6a5c"
+AMBER = "#f4ab5c"
+RED = "#ea7a62"
+GREEN = "#a3c48c"
+BLUE = "#93b8c8"
+
+SIZE = 480
+MARGIN = 16
+GAP = 10
+HEADER_HEIGHT = 76
+KEEPALIVE_INTERVAL = 10
+TOAST_TIME = 2.5
+
+CI_COLORS = {CiState.RUNNING: AMBER, CiState.SUCCESS: GREEN, CiState.FAILED: RED}
+PR_COLORS = {
+    PrState.MERGE_QUEUE_FAILED: RED,
+    PrState.CONVERSATIONS: AMBER,
+    PrState.MERGEABLE: GREEN,
+    PrState.MERGE_QUEUE: BLUE,
+    PrState.WAITING_REVIEW: MUTED,
+}
+PR_SHORT_NAMES = {
+    PrState.MERGE_QUEUE_FAILED: "Queue failed",
+    PrState.CONVERSATIONS: "Open threads",
+    PrState.MERGEABLE: "Mergeable",
+    PrState.MERGE_QUEUE: "In queue",
+    PrState.WAITING_REVIEW: "In review",
+}
+SESSION_COLORS = {SessionState.WAITING: AMBER, SessionState.RUNNING: BLUE, SessionState.IDLE: FAINT}
+CHAT_COLORS = {ChatKind.VIP: AMBER, ChatKind.DM: BLUE, ChatKind.GROUP: MUTED}
+
+Box = tuple[int, int, int, int]
+Action = Callable[[], None]
+
+
+@cache
+def get_font(size: int, weight: int) -> ImageFont.FreeTypeFont:
+    font = ImageFont.truetype(FONT, size)
+    font.set_variation_by_axes([weight])
+    return font
+
+
+def soften(mask: Image.Image) -> Image.Image:
+    """Leave just a few levels of anti-aliasing. Still looks smooth, but compresses a lot better."""
+    return mask.point([round(value / 85) * 85 for value in range(256)])
+
+
+@cache
+def rounded_mask(width: int, height: int, radius: int) -> Image.Image:
+    scale = 4
+    mask = Image.new("L", (width * scale, height * scale))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, width * scale - 1, height * scale - 1), radius * scale, 255)
+    return soften(mask.resize((width, height), Image.Resampling.BOX))
+
+
+class Canvas:
+    """An image, together with what happens when clicking on parts of it."""
+
+    def __init__(self, height: int = SIZE):
+        self.image = Image.new("RGB", (SIZE, height), BACKGROUND)
+        self.draw = ImageDraw.Draw(self.image)
+        self.actions: list[tuple[Box, Action]] = []
+
+    def on_click(self, box: Box, action: Action) -> None:
+        self.actions.append((box, action))
+
+    def click(self, x: int, y: int) -> None:
+        for (left, top, right, bottom), action in self.actions:
+            if left <= x < right and top <= y < bottom:
+                action()
+                return
+
+    def card(self, box: Box, color: str = CARD, radius: int = 18) -> None:
+        left, top, right, bottom = box
+        self.image.paste(color, (left, top), rounded_mask(right - left, bottom - top, radius))
+
+    def dot(self, x: int, y: int, color: str, radius: int = 5) -> None:
+        self.card((x - radius, y - radius, x + radius, y + radius), color, radius)
+
+    def text(
+        self, x: int, y: int, text: str, size: int, color: str = TEXT, weight: int = REGULAR,
+        anchor: str = "ls", max_width: int | None = None,
+    ) -> int:
+        """Draw a single line, by default with `y` as the baseline. Returns its width."""
+        font = get_font(size, weight)
+        if max_width is not None and font.getlength(text) > max_width:
+            while text and font.getlength(text + "…") > max_width:
+                text = text[:-1]
+            text = text.rstrip() + "…"
+        left, top, right, bottom = map(int, font.getbbox(text, anchor=anchor))
+        width, height = right - left + 2, bottom - top + 2
+        mask = Image.new("L", (width, height))
+        ImageDraw.Draw(mask).text((-left, -top), text, 255, font, anchor=anchor)
+        self.image.paste(color, (x + left, y + top), soften(mask))
+        return round(font.getlength(text))
+
+    def paragraph(self, x: int, y: int, text: str, size: int, max_width: int, color: str = TEXT, weight: int = REGULAR) -> int:
+        """Draw wrapped text, with `y` as the top. Returns where it ends."""
+        for line in wrap(text, size, max_width, weight):
+            self.text(x, y + size, line, size, color, weight)
+            y += line_height(size)
+        return y
+
+    def pill(self, x: int, y: int, text: str, color: str) -> int:
+        """A colored dot with a label, vertically centered on `y`. Returns where it ends."""
+        self.dot(x + 5, y, color)
+        return x + 17 + self.text(x + 17, y, text, 18, color, SEMIBOLD, anchor="lm")
+
+
+def line_height(size: int) -> int:
+    return round(size * 1.3)
+
+
+def wrap(text: str, size: int, max_width: int, weight: int) -> list[str]:
+    font = get_font(size, weight)
+    lines = [""]
+    for word in text.split():
+        longer = f"{lines[-1]} {word}".strip()
+        if lines[-1] and font.getlength(longer) > max_width:
+            lines.append(word)
+        else:
+            lines[-1] = longer
+    return lines
+
+
+def draw_weather_icon(canvas: Canvas, x: int, y: int, condition: str) -> None:
+    """Draw a 64x56 icon."""
+    scale = 4
+
+    def shape(color: str, paint: Callable[[ImageDraw.ImageDraw], None], cut: Image.Image | None = None) -> Image.Image:
+        mask = Image.new("L", (64 * scale, 56 * scale))
+        paint(ImageDraw.Draw(mask))
+        if cut is not None:
+            mask = ImageChops.subtract(mask, cut)
+        canvas.image.paste(color, (x, y), soften(mask.resize((64, 56), Image.Resampling.BOX)))
+        return mask
+
+    def circle(draw: ImageDraw.ImageDraw, cx: int, cy: int, radius: int) -> None:
+        draw.ellipse([v * scale for v in (cx - radius, cy - radius, cx + radius, cy + radius)], 255)
+
+    def cloud(draw: ImageDraw.ImageDraw) -> None:
+        circle(draw, 24, 24, 13)
+        circle(draw, 39, 20, 15)
+        circle(draw, 51, 29, 9)
+        draw.rounded_rectangle([v * scale for v in (8, 20, 60, 38)], 9 * scale, 255)
+
+    def drops(draw: ImageDraw.ImageDraw) -> None:
+        for cx in (20, 34, 48):
+            draw.line([v * scale for v in (cx + 1, 44, cx - 3, 53)], 255, 4 * scale)
+
+    if condition == "sun":
+        shape(AMBER, lambda draw: circle(draw, 32, 28, 19))
+        return
+    shape(TEXT if condition == "cloud" else MUTED, cloud)
+    if condition == "rain":
+        shape(BLUE, drops)
+
+
+def format_age(delta: timedelta) -> str:
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 60:
+        return f"{minutes}m"
+    if minutes < 24 * 60:
+        return f"{minutes // 60}h"
+    return f"{minutes // (24 * 60)}d"
+
+
+def format_countdown(delta: timedelta) -> str:
+    minutes = max(0, int(-(-delta.total_seconds() // 60)))
+    if minutes == 0:
+        return "now"
+    if minutes < 60:
+        return f"in {minutes} min"
+    return f"in {minutes // 60}h {minutes % 60:02}m" if minutes % 60 else f"in {minutes // 60}h"
+
+
+class Desk:
+    """All of the pages, and which one is open."""
+
+    def __init__(self, data: MockData, open_url: Callable[[str], None]):
+        self.data = data
+        self.open_url = open_url
+        self.page = self.home
+        self.view = 0
+        self.header_height = 0
+        self._toast = ""
+        self._toast_until = 0.0
+
+    def go(self, page: Callable[[], Canvas]) -> None:
+        self.page = page
+        self.view = (self.view + 1) % 256  # Makes the panel scroll back to the top
+
+    def open_on_pc(self, url: str) -> None:
+        self.open_url(url)
+        self._toast = "Opened on your computer"
+        self._toast_until = time.monotonic() + TOAST_TIME
+
+    def render(self) -> Canvas:
+        self.data.update()
+        self.header_height = 0
+        return self.page()
+
+    # Home
+
+    def home(self) -> Canvas:
+        canvas = Canvas()
+        now = datetime.now()
+
+        canvas.text(MARGIN, 92, now.strftime("%H:%M"), 104, weight=SEMIBOLD)
+        weather = self.data.weather
+        draw_weather_icon(canvas, 318, 14, weather.condition)
+        canvas.text(SIZE - MARGIN, 60, f"{weather.temperature}°", 46, weight=SEMIBOLD, anchor="rs")
+        canvas.text(SIZE - MARGIN, 87, weather.rain, 18, MUTED, SEMIBOLD, anchor="rs")
+        canvas.text(SIZE - MARGIN, 109, f"Wind {weather.wind_kmh} km/h", 18, MUTED, SEMIBOLD, anchor="rs")
+
+        self._home_meeting(canvas, (MARGIN, 124, SIZE - MARGIN, 208), now)
+
+        width = (SIZE - 2 * MARGIN - GAP) // 2
+        height = 118
+        boxes = [
+            (x, y, x + width, y + height)
+            for y in (218, 218 + height + GAP)
+            for x in (MARGIN, MARGIN + width + GAP)
+        ]
+
+        unread = {kind: sum(chat.unread for chat in self.data.chats if chat.kind == kind) for kind in ChatKind}
+        self._home_counts(canvas, boxes[0], "Slack", self.slack, [
+            (unread[kind], kind.value, CHAT_COLORS[kind]) for kind in ChatKind
+        ])
+        self._home_counts(canvas, boxes[1], "Claude", self.claude, [
+            (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
+            for state in SessionState
+        ])
+
+        failed, running = (
+            sum(pr.ci == state for pr in self.data.pull_requests) for state in (CiState.FAILED, CiState.RUNNING)
+        )
+        states = [(failed, "CI failed", RED), (running, "CI running", AMBER)] + [
+            (sum(pr.state == state for pr in self.data.pull_requests), PR_SHORT_NAMES[state], PR_COLORS[state])
+            for state in PrState
+        ]
+        # There's only room for a few, so go by what needs my attention the most
+        priority = {RED: 0, GREEN: 1, AMBER: 2, BLUE: 3, MUTED: 4}
+        states = sorted((state for state in states if state[0]), key=lambda state: priority[state[2]])
+        self._home_counts(canvas, boxes[2], "My PRs", self.pull_requests, states[:3], len(self.data.pull_requests))
+
+        self._home_reviews(canvas, boxes[3], now)
+        return canvas
+
+    def _home_meeting(self, canvas: Canvas, box: Box, now: datetime) -> None:
+        left, top, right, bottom = box
+        canvas.card(box)
+        canvas.on_click(box, lambda: self.go(self.meetings))
+        meeting = next((meeting for meeting in self.data.meetings if meeting.start >= now), None)
+        if meeting is None:
+            canvas.text(left + 18, (top + bottom) // 2, "No more meetings today", 24, MUTED, SEMIBOLD, anchor="lm")
+            return
+        canvas.text(left + 18, top + 36, meeting.title, 25, weight=BOLD, max_width=right - left - 36)
+        canvas.text(right - 18, top + 66, format_countdown(meeting.start - now), 22, AMBER, BOLD, anchor="rs")
+        canvas.text(left + 18, top + 66, f"{meeting.start:%H:%M}  ·  {meeting.room}", 20, MUTED, SEMIBOLD)
+
+    def _home_title(self, canvas: Canvas, box: Box, title: str, page: Callable[[], Canvas], total: int | None) -> None:
+        canvas.card(box)
+        canvas.on_click(box, lambda: self.go(page))
+        canvas.text(box[0] + 16, box[1] + 28, title, 20, MUTED, BOLD)
+        if total is not None:
+            canvas.text(box[2] - 16, box[1] + 28, str(total), 20, MUTED, BOLD, anchor="rs")
+
+    def _home_counts(
+        self, canvas: Canvas, box: Box, title: str, page: Callable[[], Canvas],
+        counts: list[tuple[int, str, str]], total: int | None = None,
+    ) -> None:
+        self._home_title(canvas, box, title, page, total)
+        if not counts:
+            canvas.text(box[0] + 16, box[1] + 64, "All clear", 20, FAINT, SEMIBOLD)
+        for i, (count, label, color) in enumerate(counts):
+            y = box[1] + 55 + i * 25
+            canvas.text(box[0] + 28, y, str(count), 21, color if count else FAINT, BOLD, anchor="ms")
+            canvas.text(box[0] + 48, y, label, 19, TEXT if count else FAINT, SEMIBOLD, max_width=box[2] - box[0] - 58)
+
+    def _home_reviews(self, canvas: Canvas, box: Box, now: datetime) -> None:
+        reviews = self._sorted_reviews()
+        self._home_title(canvas, box, "To review", self.reviews, len(reviews))
+        if not reviews:
+            canvas.text(box[0] + 16, box[1] + 64, "All clear", 20, FAINT, SEMIBOLD)
+        for i, review in enumerate(reviews[:3]):
+            y = box[1] + 55 + i * 25
+            canvas.text(box[0] + 16, y, format_age(now - review.requested), 19, AMBER if i == 0 else MUTED, BOLD)
+            canvas.text(box[0] + 58, y, review.title, 19, weight=SEMIBOLD, max_width=box[2] - box[0] - 70)
+
+    def _sorted_reviews(self) -> list[Review]:
+        return sorted(self.data.reviews, key=lambda review: review.requested)
+
+    # Lists
+
+    def _page(self, title: str, height: int, back: Callable[[], Canvas] | None = None) -> Canvas:
+        """Start a page with a header that stays in place, and content of the given height under it."""
+        canvas = Canvas(max(SIZE, HEADER_HEIGHT + height + MARGIN))
+        self.header_height = HEADER_HEIGHT
+        # The entire header is the back button, so there's no need to aim
+        canvas.on_click((0, 0, SIZE, HEADER_HEIGHT), lambda: self.go(back or self.home))
+        canvas.draw.line([(34, 26), (22, 38), (34, 50)], AMBER, 5, joint="curve")
+        toast = time.monotonic() < self._toast_until
+        canvas.text(56, 48, self._toast if toast else title, 28, AMBER if toast else TEXT, BOLD, max_width=SIZE - 72)
+        return canvas
+
+    def _rows(self, canvas: Canvas, count: int, height: int, top: int = HEADER_HEIGHT) -> list[Box]:
+        return [
+            (MARGIN, top + i * (height + GAP), SIZE - MARGIN, top + i * (height + GAP) + height) for i in range(count)
+        ]
+
+    def meetings(self) -> Canvas:
+        now = datetime.now()
+        meetings = self.data.meetings
+        canvas = self._page("Today", len(meetings) * (84 + GAP) - GAP)
+        upcoming = next((meeting for meeting in meetings if meeting.start >= now), None)
+        for box, meeting in zip(self._rows(canvas, len(meetings), 84), meetings):
+            self._meeting_row(canvas, box, meeting, now, meeting is upcoming)
+        return canvas
+
+    def _meeting_row(self, canvas: Canvas, box: Box, meeting: Meeting, now: datetime, upcoming: bool) -> None:
+        left, top, right, _ = box
+        past = meeting.end <= now
+        current = meeting.start <= now < meeting.end
+        if not past:
+            canvas.card(box)
+        time_color = FAINT if past else AMBER if current or upcoming else TEXT
+        canvas.text(left + 16, top + 37, f"{meeting.start:%H:%M}", 24, time_color, BOLD)
+        canvas.text(left + 16, top + 64, f"{meeting.end:%H:%M}", 18, FAINT if past else MUTED, SEMIBOLD)
+        width = right - left - 112
+        canvas.text(left + 98, top + 37, meeting.title, 23, FAINT if past else TEXT, BOLD, max_width=width)
+        room = meeting.room
+        if current:
+            room += "  ·  now"
+        elif upcoming:
+            room += f"  ·  {format_countdown(meeting.start - now)}"
+        canvas.text(left + 98, top + 64, room, 19, FAINT if past else MUTED, SEMIBOLD, max_width=width)
+
+    def slack(self) -> Canvas:
+        section_height, row_height = 38, 78
+        groups = [
+            (kind, chats)
+            for kind in ChatKind
+            if (chats := [chat for chat in self.data.chats if chat.kind == kind and chat.unread])
+        ]
+        rows = sum(len(chats) for _, chats in groups)
+        canvas = self._page("Slack", len(groups) * section_height + rows * (row_height + GAP) - GAP)
+        y = HEADER_HEIGHT
+        for kind, chats in groups:
+            canvas.text(MARGIN + 4, y + 23, kind.value, 19, CHAT_COLORS[kind], BOLD)
+            y += section_height
+            for box, chat in zip(self._rows(canvas, len(chats), row_height, y), chats):
+                self._chat_row(canvas, box, chat)
+            y += len(chats) * (row_height + GAP)
+        return canvas
+
+    def _chat_row(self, canvas: Canvas, box: Box, chat: Chat) -> None:
+        left, top, right, _ = box
+        canvas.card(box)
+        canvas.on_click(box, lambda: self.open_on_pc(chat.url))
+        count = str(chat.unread)
+        badge = max(30, round(get_font(18, BOLD).getlength(count)) + 18)
+        canvas.card((right - 14 - badge, top + 12, right - 14, top + 40), CHAT_COLORS[chat.kind], 14)
+        canvas.text(right - 14 - badge // 2, top + 26, count, 18, BACKGROUND, BOLD, anchor="mm")
+        canvas.text(left + 16, top + 34, chat.name, 23, weight=BOLD, max_width=right - left - badge - 46)
+        canvas.text(left + 16, top + 61, chat.preview, 19, MUTED, max_width=right - left - 32)
+
+    def claude(self) -> Canvas:
+        order = list(SessionState)
+        sessions = sorted(self.data.sessions, key=lambda session: order.index(session.state))
+        canvas = self._page("Claude", len(sessions) * (104 + GAP) - GAP)
+        for box, session in zip(self._rows(canvas, len(sessions), 104), sessions):
+            left, top, right, _ = box
+            canvas.card(box)
+            canvas.on_click(box, lambda session=session: self.go(lambda: self.session(session)))
+            canvas.text(left + 16, top + 34, session.title, 23, weight=BOLD, max_width=right - left - 32)
+            preview = session.questions[0].text if session.state == SessionState.WAITING else session.message
+            canvas.text(left + 16, top + 60, preview, 19, MUTED, max_width=right - left - 32)
+            end = canvas.pill(left + 16, top + 83, session.state.value, SESSION_COLORS[session.state])
+            canvas.text(end + 12, top + 83, session.project, 18, FAINT, SEMIBOLD, anchor="lm")
+        return canvas
+
+    def session(self, session: Session) -> Canvas:
+        width = SIZE - 2 * MARGIN - 8
+        option_size, option_padding = 22, 17
+        question = session.questions[0] if session.state == SessionState.WAITING else None
+
+        # The height isn't known before wrapping the text, so do that first
+        message = wrap(session.message, 20, width, REGULAR)
+        height = 40 + len(message) * line_height(20) + 14
+        options: list[tuple[str, int]] = []
+        if question is not None:
+            height += len(wrap(question.text, 25, width, BOLD)) * line_height(25) + 16
+            for option in question.options:
+                lines = len(wrap(option, option_size, width - 36, SEMIBOLD))
+                options.append((option, lines * line_height(option_size) + 2 * option_padding))
+                height += options[-1][1] + GAP
+        height += 58
+
+        canvas = self._page(session.title, height, self.claude)
+        x, y = MARGIN + 4, HEADER_HEIGHT
+        end = canvas.pill(x, y + 14, session.state.value, SESSION_COLORS[session.state])
+        canvas.text(end + 12, y + 14, session.project, 18, FAINT, SEMIBOLD, anchor="lm")
+        y = canvas.paragraph(x, y + 40, session.message, 20, width, MUTED) + 14
+
+        if question is not None:
+            y = canvas.paragraph(x, y, question.text, 25, width, weight=BOLD) + 16
+            for option, option_height in options:
+                box = (MARGIN, y, SIZE - MARGIN, y + option_height)
+                canvas.card(box, RAISED)
+                canvas.on_click(box, lambda option=option: self.data.answer(session, option))
+                canvas.paragraph(MARGIN + 18, y + option_padding, option, option_size, width - 36, weight=SEMIBOLD)
+                y += option_height + GAP
+
+        box = (MARGIN, y, SIZE - MARGIN, y + 58)
+        canvas.on_click(box, lambda: self.open_on_pc(session.url))
+        label = "Something else, reply on computer" if question is not None else "Open on computer"
+        canvas.text(SIZE // 2, y + 29, label, 20, AMBER, BOLD, anchor="mm")
+        return canvas
+
+    def pull_requests(self) -> Canvas:
+        def urgency(pr: PullRequest) -> int:
+            return -1 if pr.ci == CiState.FAILED else list(PrState).index(pr.state)
+
+        pull_requests = sorted(self.data.pull_requests, key=urgency)
+        canvas = self._page("My PRs", len(pull_requests) * (104 + GAP) - GAP)
+        for box, pr in zip(self._rows(canvas, len(pull_requests), 104), pull_requests):
+            left, top, right, _ = box
+            canvas.card(box)
+            canvas.on_click(box, lambda pr=pr: self.open_on_pc(pr.url))
+            canvas.text(left + 16, top + 34, pr.title, 23, weight=BOLD, max_width=right - left - 32)
+            canvas.text(left + 16, top + 59, f"{pr.repo} #{pr.number}", 18, MUTED, SEMIBOLD)
+            end = canvas.pill(left + 16, top + 83, pr.ci.value, CI_COLORS[pr.ci])
+            canvas.pill(max(end + 20, left + 160), top + 83, pr.state.value, PR_COLORS[pr.state])
+        return canvas
+
+    def reviews(self) -> Canvas:
+        now = datetime.now()
+        reviews = self._sorted_reviews()
+        canvas = self._page("To review", len(reviews) * (84 + GAP) - GAP)
+        for i, (box, review) in enumerate(zip(self._rows(canvas, len(reviews), 84), reviews)):
+            left, top, right, _ = box
+            canvas.card(box)
+            canvas.on_click(box, lambda review=review: self.open_on_pc(review.url))
+            age = canvas.text(
+                right - 16, top + 36, format_age(now - review.requested), 22, AMBER if i == 0 else MUTED, BOLD, anchor="rs"
+            )
+            canvas.text(left + 16, top + 36, review.title, 23, weight=BOLD, max_width=right - left - 48 - age)
+            canvas.text(left + 16, top + 64, f"{review.author}  ·  {review.repo} #{review.number}", 19, MUTED, SEMIBOLD)
+        return canvas
+
+
+async def run(panel: Panel, desk: Desk) -> None:
+    clicks: asyncio.Queue[Click] = asyncio.Queue()
+    panel.on_click = clicks.put_nowait
+    # A click is about what was on screen at that time, which may not be the last thing we sent
+    canvases: OrderedDict[int, Canvas] = OrderedDict()
+
+    shown = None
+    sent_at = 0.0
+    while True:
+        canvas = desk.render()
+        options = {"view": desk.view, "header_height": desk.header_height, "background": BACKGROUND}
+        encoded = await asyncio.to_thread(encode_image, canvas.image)
+        if (encoded, options) != shown:
+            sent_at = time.monotonic()
+            image_id = await panel.show(encoded, **options)
+            shown = (encoded, options)
+            canvases[image_id] = canvas
+            if len(canvases) > 8:
+                canvases.popitem(last=False)
+            log.debug("sent %d bytes in %.0f ms", len(encoded.data), (time.monotonic() - sent_at) * 1000)
+        elif time.monotonic() - sent_at > KEEPALIVE_INTERVAL:
+            sent_at = time.monotonic()
+            await panel.keepalive()
+
+        try:
+            click = await asyncio.wait_for(clicks.get(), 0.5)
+        except TimeoutError:
+            continue
+        log.debug("click at %d, %d", click.x, click.y)
+        if click.image_id in canvases:
+            canvases[click.image_id].click(click.x, click.y)
+
+
+def save_previews(desk: Desk, directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    pages = {
+        "home": desk.home,
+        "meetings": desk.meetings,
+        "slack": desk.slack,
+        "claude": desk.claude,
+        "session": lambda: desk.session(desk.data.sessions[0]),
+        "prs": desk.pull_requests,
+        "reviews": desk.reviews,
+    }
+    for name, page in pages.items():
+        image = page().image
+        image.save(directory / f"{name}.png")
+        print(f"{name}: {image.width}x{image.height}, {len(encode_image(image).data)} bytes")
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
+    parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel")
+    parser.add_argument("--no-open", action="store_true", help="only log the links that would be opened")
+    parser.add_argument("-v", "--verbose", action="store_true", help="log every update and click")
+    args = parser.parse_args()
+
+    logging.basicConfig(format="%(asctime)s %(message)s", level=logging.INFO)
+    log.setLevel(logging.DEBUG if args.verbose else logging.INFO)
+
+    def open_url(url: str) -> None:
+        log.info("opening %s", url)
+        if not args.no_open:
+            asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
+
+    desk = Desk(MockData(), open_url)
+    if args.preview is not None:
+        save_previews(desk, args.preview)
+        return
+
+    while True:
+        try:
+            log.info("looking for the panel")
+            async with await Panel.connect(args.address) as panel:
+                log.info("connected")
+                await run(panel, desk)
+        except (PanelError, BleakError, TimeoutError, OSError) as e:
+            log.warning("%s, trying again", e or type(e).__name__)
+            await asyncio.sleep(1)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

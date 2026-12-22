@@ -7,6 +7,7 @@ Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
 
     ./idf.sh flash            # build and flash, add `monitor` to see the logs
     ./client/demo.py -v       # keeps a small dashboard up to date
+    ./client/desk_demo.py -v  # meetings, weather, Slack, Claude and GitHub, with made up data
 
 The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
 `.esp/`, about 4GB. Any other `idf.py` command works through it as well.
@@ -14,7 +15,13 @@ The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolc
 - `firmware/` keeps the last image compressed in PSRAM, and decompresses it again for every
   frame. The messages are described in `firmware/main/protocol/protocol.h`.
 - `client/statuspanel.py` is the library: `Panel.connect()`, `panel.show(image)` and
-  `panel.on_click`. `client/demo.py` is an example of using it.
+  `panel.on_click`. `client/demo.py` is a small example of using it.
+- `client/desk_demo.py` is a bigger one, with pages and lists. Its data comes from
+  `client/desk_data.py`, replace that to show real things. Use `--preview DIR` to work on
+  the design without a panel. The font is Nunito, see `client/fonts/OFL.txt` for its license.
+
+Images taller than the screen can be scrolled, optionally with a header that stays in place.
+The panel does that by itself, and clicks are always reported by their position in the image.
 
 Images are compressed with heatshrink, which only sees about one row back. Flat colors and
 text without anti-aliasing work best: these are a few KB and get redrawn at the full 56 fps.
