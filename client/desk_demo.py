@@ -69,6 +69,7 @@ DARK_AMBER = "#5c4228"
 DARK_BLUE = "#2f4048"
 DARK_ORANGE = "#54362b"
 DARK_GREEN = "#3a4733"
+DARK_TEAL = "#2c4a47"
 
 SIZE = 480
 MARGIN = 16
@@ -124,7 +125,9 @@ PR_SHORT_NAMES = {
     PrState.OPEN: "Open",
     PrState.DRAFT: "Drafts",
 }
-SESSION_COLORS = {SessionState.WAITING: AMBER, SessionState.RUNNING: BLUE, SessionState.IDLE: FAINT}
+SESSION_COLORS = {
+    SessionState.WAITING: AMBER, SessionState.DONE: GREEN, SessionState.RUNNING: BLUE, SessionState.IDLE: FAINT,
+}
 CHAT_COLORS = {ChatKind.VIP: AMBER, ChatKind.DM: BLUE, ChatKind.GROUP: MUTED}
 
 Box = tuple[int, int, int, int]
@@ -322,6 +325,10 @@ def draw_weather_icon(canvas: Canvas, x: int, y: int, condition: str) -> None:
 def paint_chat_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
     draw.rounded_rectangle([v * scale for v in (1, 2, 21, 16)], 5 * scale, 255)
     draw.polygon([v * scale for v in (5, 14, 5, 21, 12, 15)], 255)
+
+
+def paint_check_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
+    draw.line([(x * scale, y * scale) for x, y in ((3, 12), (9, 18), (19, 5))], 255, round(3.4 * scale), joint="curve")
 
 
 def paint_spark_icon(draw: ImageDraw.ImageDraw, scale: float) -> None:
@@ -545,11 +552,15 @@ class Desk:
             (meeting for meeting in self.data.meetings if timedelta(0) <= meeting.start - now <= MEETING_NOTICE), None
         )
         unread = sum(chat.unread for chat in self.data.chats if chat.kind in (ChatKind.VIP, ChatKind.DM))
-        waiting = sum(session.state == SessionState.WAITING for session in self.data.sessions)
+        waiting, done = (
+            sum(session.state == state for session in self.data.sessions)
+            for state in (SessionState.WAITING, SessionState.DONE)
+        )
         actionable = sum(pr.is_actionable for pr in self.data.pull_requests)
         counts = [
             (unread, paint_chat_icon, BLUE, DARK_BLUE, self.slack),
             (waiting, paint_spark_icon, ORANGE, DARK_ORANGE, self.claude),
+            (done, paint_check_icon, GREEN, DARK_TEAL, self.claude),
             (actionable, paint_pull_request_icon, GREEN, DARK_GREEN, self.pull_requests),
         ]
         counts = [count for count in counts if count[0]]
@@ -661,10 +672,13 @@ class Desk:
         ])
 
     def _home_claude(self, canvas: Canvas, box: Box) -> None:
-        self._home_counts(canvas, box, "Claude", self.claude, [
+        counts = [
             (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
             for state in SessionState
-        ])
+        ]
+        # There's only room for 3, so leave out one that has none, or otherwise the idle ones
+        counts.remove(next((count for count in reversed(counts) if not count[0]), counts[-1]))
+        self._home_counts(canvas, box, "Claude", self.claude, counts)
 
     def _home_pull_requests(self, canvas: Canvas, box: Box) -> None:
         failed, running = (

@@ -37,7 +37,7 @@ STATES = {
     "blocked": (SessionState.WAITING, "Waiting for an answer."),
     "error": (SessionState.WAITING, "Stopped because of an error."),
     "working": (SessionState.RUNNING, "Working."),
-    "done": (SessionState.IDLE, "Done, ready for you to take a look."),
+    "done": (SessionState.DONE, "Done, ready for you to take a look."),
     "idle": (SessionState.IDLE, "Ready for something to do."),
 }
 # These only change some of the fields of a terminal. After anything else get all of them again
@@ -120,6 +120,8 @@ class ClaudeSessions:
         for address, terminal in running.items():
             status = terminal["status"]
             state, default_message = STATES.get(status["state"], (SessionState.IDLE, status["state"]))
+            if state == SessionState.DONE and was_seen(terminal):
+                state, default_message = SessionState.IDLE, "Done."
             folder = (terminal.get("foreground") or {}).get("cwd") or terminal["cwd"]
             if address not in self.sessions:
                 self.sessions[address] = Session(
@@ -186,6 +188,12 @@ class ClaudeSessions:
             await asyncio.sleep(ANSWER_TIME)
         except ERRORS as e:
             log.warning("can't answer: %s", e)
+
+
+def was_seen(terminal: dict) -> bool:
+    """Whether someone looked at it in the Herdr app since the last time it finished something."""
+    seen = terminal.get("labels", {}).get("herdr.seen", "")
+    return seen.isdecimal() and int(seen) >= terminal.get("turn", 0)
 
 
 async def check_options(address: str, prompt: "Prompt", answers: list[str]) -> None:

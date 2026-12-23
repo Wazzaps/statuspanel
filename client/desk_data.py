@@ -45,7 +45,10 @@ class Chat:
 
 
 class SessionState(Enum):
+    """By how much it needs my attention"""
+
     WAITING = "Waiting for me"
+    DONE = "Done"  # And I haven't seen it yet
     RUNNING = "In progress"
     IDLE = "Idle"
 
@@ -230,7 +233,7 @@ class MockData:
                     session.state = SessionState.WAITING
                     session.message = "One more thing before I continue."
                 else:
-                    session.state = SessionState.IDLE
+                    session.state = SessionState.DONE
                     session.message = "Done, ready for you to take a look."
 
     def answer(self, session: Session, question: Question, answers: list[str]) -> None:
