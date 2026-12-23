@@ -524,7 +524,8 @@ class Desk:
         now = datetime.now()
         text = Image.new("L", (SIZE, SIZE))
         draw = ImageDraw.Draw(text)
-        baseline = SIZE - STATUSLINE_HEIGHT - 20
+        statusline = self._statusline(now)
+        baseline = SIZE - 20 - (STATUSLINE_HEIGHT if statusline is not None else 0)
         weather = self.data.weather
         draw.text((MARGIN, baseline), now.strftime("%H:%M"), 255, get_font(68, SEMIBOLD), anchor="ls")
         if weather is not None:
@@ -535,7 +536,7 @@ class Desk:
         names = list(art.SCENES)
         current = names.index(self.scene or art.scene_name_at(now))
         scene = art.get_scene(names[(current + self.scene_offset) % len(names)])
-        return IdlePage(scene, text, self._statusline(now), self.blur)
+        return IdlePage(scene, text, statusline, self.blur)
 
     def _statusline(self, now: datetime) -> Canvas | None:
         """Only what needs my attention, like the statusline of a terminal. None if there is nothing."""
