@@ -161,6 +161,29 @@ def forest(seed: int, y: float, height: float, length: float, trees: int, tree: 
     return (Y > ground) | paint(draw_trees)
 
 
+def mounds(spots: list[tuple[float, float, float, float]], light: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
+    """Round things in front of each other, as x, y, and radius in both directions. Returns them and their lit side."""
+    body, lit = np.zeros((SIZE, SIZE), dtype=bool), np.zeros((SIZE, SIZE), dtype=bool)
+    for x, y, width, height in spots:
+        dx, dy = (X - x) / width, (Y - y) / height
+        edge = 1 + np.cos(np.arctan2(dy, dx) * 3 + x) * 0.05
+        this = np.hypot(dx, dy) < edge
+        body |= this
+        lit = (lit & ~this) | (this & (np.hypot(dx - light[0], dy - light[1]) < edge * 0.8))
+    return body, lit
+
+
+def tongues(spots: list[tuple[float, float, float, float]], base: float, scale: float = 1) -> np.ndarray:
+    """Flames that stand on the same line, as x, width, height, and how far the tip leans. Smaller ones fit inside."""
+    mask = np.zeros((SIZE, SIZE), dtype=bool)
+    for x, width, height, lean in spots:
+        up = np.clip((base - Y) / (height * scale), 0, 1)
+        middle = x + lean * up**2 + np.sin(up * 5 + x) * width * 0.22 * up
+        half = width * scale * np.clip(up * 6 + 0.35, 0, 1) ** 0.5 * (1 - up) ** 0.8 * (1 + 0.35 * np.sin(up * np.pi))
+        mask |= (np.abs(X - middle) < half) & (Y <= base) & (up < 1)
+    return mask
+
+
 def rain() -> IndexedImage:
     scene = Scene()
     scene.sky("#26343b", "#46585c", 3, 300)
@@ -180,57 +203,76 @@ def rain() -> IndexedImage:
 
 def waterfall() -> IndexedImage:
     scene = Scene()
-    scene.sky("#53706c", "#8aa396", 3, 130, seed=2)
-    scene.fill(forest(12, 92, 14, 300, 40, 44), "#5d7d73")
-    scene.fill(forest(14, 122, 10, 260, 26, 62), "#416259")
+    scene.sky("#7f9f9b", "#cfd3bb", 4, 120, seed=2)
+    scene.fill(hills(11, 78, 16, 260), "#a3b8a6")
+    scene.fill(forest(12, 104, 8, 300, 44, 40), "#7f9c8d")
 
-    # The cliff is lit from above, so the ledges are brighter than what's under them
-    cliff = Y > 128 + wave(15, 200) * 8 + np.abs(X - 235) * 0.05
-    ledges = noise(16, 90, 26) + noise(17, 26, 60) * 0.35
-    for limit, color in ((-9, "#263f3b"), (0.12, "#2f4c45"), (0.5, "#3d5f50")):
-        scene.fill(cliff & (ledges > limit), color)
+    # The cliff is made of stone columns, and curves towards us on both sides
+    random = np.random.default_rng(15)
+    aside = np.abs(np.arange(SIZE) - 240) / 240
+    column = np.searchsorted(np.cumsum(random.uniform(7, 19, 60)), np.arange(SIZE))
+    rim = 128 - 62 * aside**1.6 + random.uniform(-5, 5, 61)[column] + wave(16, 150) * 4
+    scene.fill(forest(14, 122, 3, 260, 34, 46) & (np.abs(X - 240) > 34), "#54766a")
+    cliff = Y > rim
+    length = random.uniform(38, 95, 61)[column]
+    piece = ((Y - rim + random.uniform(0, 90, 61)[column]) // length).astype(int)
+    tone = random.uniform(-1, 1, (61, 20))[column, np.clip(piece, 0, 19)]
+    # Lit from above, and it's darker around the water
+    light = tone * 0.17 + aside * 0.42 + 0.62 - np.clip((Y - rim) / 330, 0, 1) * 0.55
+    side = np.flatnonzero(np.diff(column, prepend=0))
+    shadow = np.isin(np.arange(SIZE), np.concatenate([side - 1, side - 2, side - 3]))
+    light = light - shadow * 0.2
+    for limit, color in ((-9, "#20383a"), (0.3, "#2b4745"), (0.5, "#3a5a53"), (0.7, "#4d6f62")):
+        scene.fill(cliff & (light > limit), color)
+    # Moss on the top and on some of the ledges
+    ledge = (Y - rim + random.uniform(0, 90, 61)[column]) % (length * 1.7)
+    moss = (Y - rim < 9 + wave(18, 23) * 6) | ((ledge < 5 + wave(19, 9) * 3) & (tone > 0.1))
+    scene.fill(cliff & moss, "#6d8f62")
+    scene.fill(cliff & (Y - rim < 3 + wave(18, 23) * 3), "#93ad75")
 
-    # Two tiers, the water of the first one lands on a ledge and spreads out before it falls again
-    tiers = ((236, 24, 40, 124, 246, 21), (250, 43, 84, 242, 398, 24))
+    # A big fall, and thin ones next to it
     random = np.random.default_rng(9)
-    strand = wave(25, 41) * 4 + wave(26, 13) * 2.5 + np.repeat(random.uniform(-1, 1, SIZE // 2), 2)
+    strand = wave(25, 41) * 3 + wave(26, 13) * 2.5 + np.repeat(random.uniform(-1, 1, SIZE // 2), 2)
     water = np.zeros((SIZE, SIZE), dtype=bool)
-    phase = np.zeros((SIZE, SIZE))
     shade = np.zeros((SIZE, SIZE))
-    for middle, top_width, bottom_width, top, bottom, seed in tiers:
+    bottom = 356
+    for x, top_width, bottom_width in ((240, 29, 43), (150, 4, 7), (166, 2, 3), (338, 5, 9)):
+        top = rim[x] + 1
         progress = np.clip((Y - top) / (bottom - top), 0, 1)
-        half = top_width + (bottom_width - top_width) * progress**0.7 + wave(seed, 70)[Y] * 4
-        across = (X - middle - wave(seed + 1, 260)[Y] * 5) / half
-        # The lip of the cliff isn't straight
-        fall = (np.abs(across) < 1) & (Y >= top + wave(seed + 2, 60)[X] * 6) & (Y <= bottom)
+        half = top_width + (bottom_width - top_width) * progress + wave(x, 60)[Y] * top_width * 0.07
+        across = np.abs(X - x - wave(x + 1, 300)[Y] * 2) / half
+        fall = (across < 1) & (Y > top + across**2 * 5) & (Y < bottom)
         water |= fall
-        phase[fall] = (np.sqrt(np.maximum(Y - top + 25, 0)) * 1.9 + strand[X])[fall]  # Falling faster and faster
-        shade[fall] = (np.abs(across) + wave(seed + 3, 19)[X] * 0.35)[fall]
-
+        shade[fall] = (across**2 * 0.75 + wave(27, 17)[X] * 0.28 + wave(28, 7)[X] * 0.2)[fall]
+    for start, color in ((-9, "#bcd3cb"), (0.22, "#9dbcb5"), (0.55, "#7a9f9a")):
+        scene.fill(water & (shade > start), color)
+    speed = np.sqrt(np.maximum(Y - 90, 0)) * 1.9  # Falling faster and faster
     weights = 0.5 * pulse(12, 4) + 0.35 * np.roll(pulse(12, 2), 5)
-    for start, color in ((-9, "#a3bdb6"), (0.42, "#85a59f"), (0.8, "#64877f")):
-        this = water & (shade > start)
-        scene.fill(this, color)
-    scene.animate(water, phase, weights * 0.75, "#e3eee8", 5)
+    scene.animate(water, speed + strand[X], weights * 0.85, "#f1f6ee", 5)
 
-    pool = Y > 392 + wave(33, 240) * 3
-    scene.fill(pool, "#416a64")
-    scene.fill(pool & (Y > 432 + wave(34, 200) * 6), "#355a56")
-    ripples = np.hypot((X - 252) / 2.8, (Y - 396) * 1.6) + noise(35, 60, 16) * 5
-    scene.animate(pool, ripples / 6, pulse(10, 3) * 0.22, "#c4dcd3", 9)
+    pool = Y > 358 + wave(33, 240) * 2
+    scene.fill(pool, "#4f7f7a")
+    scene.fill(pool & (Y > 408 + wave(34, 200) * 5), "#3c6865")
+    ripples = np.hypot((X - 240) / 3, (Y - 358) * 1.5) + noise(35, 60, 12) * 4
+    scene.animate(pool, ripples / 7, pulse(8, 2.4) * 0.3, "#d5e8dc", 9)
 
-    # Mist where the water lands
-    for x, y, width, height, seed in ((238, 249, 54, 9, 36), (252, 394, 112, 17, 37)):
-        distance = np.hypot((X - x) / width, (Y - y) / height) + noise(seed, 26, 12) * 0.3
-        scene.fill(distance < 1, "#9db9b1")
-        scene.fill(distance < 0.62, "#c3d6ce")
+    # Spray where the water lands
+    random = np.random.default_rng(36)
+    for color, spread, size, y in (("#8fb0a8", 74, 17, 352), ("#b9d0c6", 56, 13, 357), ("#dfeae0", 40, 8, 361)):
+        spots = [(240 + offset * spread, y + offset**2 * 7, size * random.uniform(0.8, 1.5), size * random.uniform(0.6, 1.1))
+                 for offset in np.linspace(-1, 1, 13)]
+        scene.fill(mounds(spots, (0, 0))[0], color)
+
+    stones = [(52, 392, 44, 24), (112, 408, 27, 14), (12, 420, 48, 34), (438, 388, 46, 26), (378, 404, 25, 13), (474, 420, 44, 36), (330, 418, 13, 6), (158, 424, 12, 6)]
+    body, lit = mounds(stones, (-0.1, -0.35))
+    scene.fill(body, "#223b3b")
+    scene.fill(lit, "#456a5b")
 
     def trees(draw: ImageDraw.ImageDraw) -> None:
-        for x, y, height in ((6, 500, 330), (62, 520, 235), (108, 530, 150), (474, 500, 350), (420, 520, 215), (376, 530, 135)):
+        for x, y, height in ((4, 530, 380), (46, 530, 230), (478, 530, 400), (438, 530, 215)):
             pine(draw, x, y, height)
 
-    scene.fill(hills(38, 462, 12, 300) & (np.abs(X - 240) > 60 + (SIZE - Y) * 1.2), "#1b312e")
-    scene.fill(paint(trees), "#15292a")
+    scene.fill(paint(trees), "#14282a")
     return scene.finish()
 
 
@@ -594,35 +636,105 @@ def pond() -> IndexedImage:
 
 def underwater() -> IndexedImage:
     scene = Scene()
-    scene.sky("#3f7f8c", "#1a3d55", 4, 420, seed=13)
+    # The light comes from a point above the water, and gets weaker around it
+    distance = np.hypot((X - 300) * 0.8, Y + 70) + noise(171, 170, 60) * 9
+    depth = np.clip((distance - 70) / 78, 0, 5.99).astype(int)
+    bands = scene.add_colors([blend(rgb("#86c3bd"), rgb("#1b4a68"), (i / 5) ** 0.75) for i in range(6)])
+    scene.pixels[:] = bands + depth
+    angle = np.arctan2(X - 300, Y + 70)
+    rays = angle * 13 + np.sin(angle * 23) * 0.9 + np.sin(angle * 41 + 1) * 0.5
+    for band, strength in enumerate((0.42, 0.32, 0.18)):
+        scene.animate(scene.pixels == band, rays, pulse(8, 2.7) * strength, "#d3f0dc", 26)
+
+    scene.fill(hills(176, 338, 26, 210) | hills(177, 372, 40, 120), "#1d4a63")
+    scene.fill(hills(178, 392, 26, 170), "#163a52")
+
+    # A school of fish that shimmers when it turns
+    random = np.random.default_rng(172)
+
+    def fish(draw: ImageDraw.ImageDraw) -> None:
+        spots: list[tuple[float, float]] = []
+        while len(spots) < 30:
+            x, y = random.normal(0, 46), random.normal(0, 21)
+            if all(abs(x - a) > 15 or abs(y - b) > 8 for a, b in spots):
+                spots.append((x, y))
+        for x, y in spots:
+            x, y, size = 142 + x, 196 + y - x * 0.25, random.uniform(5, 7.5)
+            draw.ellipse((x - size, y - size * 0.4, x + size, y + size * 0.4), 1)
+            draw.polygon([(x - size * 0.7, y), (x - size * 1.6, y - size * 0.5), (x - size * 1.6, y + size * 0.5)], 1)
+
+    school = paint(fish)
+    scene.fill(school, "#235a72")
+    scene.animate(school, X / 24 + Y / 30, pulse(8, 2.3) * 0.75, "#d9efe0", -8)
+
+    # A turtle on its way up, in coordinates where it swims to the right
+    turn = -0.55
+    along = (X - 338) * np.cos(turn) + (Y - 196) * np.sin(turn)
+    across = -(X - 338) * np.sin(turn) + (Y - 196) * np.cos(turn)
+
+    def oval(x: float, y: float, length: float, width: float, angle: float = 0) -> np.ndarray:
+        dx, dy = along - x, across - y
+        return np.hypot((dx * np.cos(angle) + dy * np.sin(angle)) / length, (dy * np.cos(angle) - dx * np.sin(angle)) / width) < 1
+
+    limbs = oval(41, 0, 11, 7.5) | oval(10, -34, 27, 7.5, 1.05) | oval(10, 34, 27, 7.5, -1.05)
+    limbs |= oval(-34, -17, 13, 5, 0.75) | oval(-34, 17, 13, 5, -0.75)
+    shell = oval(0, 0, 34, 25)
+    scene.fill(limbs, "#2f6468")
+    scene.fill(shell, "#1f4a55")
+    plates = np.abs(across) < 9
+    seams = (np.abs(np.abs(across) - 9) < 1) | (plates & ((along + 60) % 16 < 1.8)) | (~plates & ((along + 52) % 16 < 1.8))
+    scene.fill(oval(0, 0, 30, 21) & ~seams, "#3f7a74")
+
     bubbles = np.zeros((SIZE, SIZE), dtype=bool)
     phase = np.zeros((SIZE, SIZE))
-    for i, x in enumerate((92, 236, 388)):
-        mask, this = trails(171 + i, 5, cycle=8, step=9, sway=9, size=(4, 4), top=40, bottom=440, left=x - 14, right=x + 14)
-        phase[mask] = this[mask]
-        bubbles |= mask
-    scene.animate(bubbles & (scene.pixels >= 2), phase, pulse(8, 1.5) * 0.45, "#b5dcdc", -6)
-    rays = (X - 300) / (Y + 170) * 30 + wave(174, 300)[Y] * 0.3
-    for band, strength in enumerate((0.22, 0.14, 0.06)):
-        scene.animate(scene.pixels == band, rays + wave(175, 90)[X] * 0.8, pulse(12, 4) * strength, "#a8dcd2", 26)
-
-    scene.fill(hills(176, 418, 14, 260), "#173349")
+    random = np.random.default_rng(173)
+    for x, count in ((216, 4), (262, 2)):
+        for _ in range(count):
+            start, line, size = random.uniform(0, 7), wave(int(random.integers(1000)), 150) * 9, random.uniform(2, 4.6)
+            for i, y in enumerate(range(296 + int(random.integers(0, 12)), 444, 12)):
+                bubble = np.hypot(X - x - line[y], Y - y) < size
+                bubbles |= bubble
+                phase[bubble] = start + i
+            x += random.uniform(8, 14)
+    common = np.argsort(-np.bincount(scene.pixels[bubbles], minlength=64))[:3]
+    scene.animate(bubbles & np.isin(scene.pixels, common), phase, pulse(7, 1.7) * 0.6, "#c9e8e0", -7)
 
     def kelp(seed: int, spots: list[tuple[int, int]]) -> np.ndarray:
         def draw_kelp(draw: ImageDraw.ImageDraw) -> None:
             for i, (x, top) in enumerate(spots):
-                line = x + wave(seed + i, 190) * 15
-                for y in range(top, SIZE, 2):
-                    draw.line((line[y] - 1.5, y, line[y] + 1.5, y), 1, 3)
-                for j, y in enumerate(range(top + 4, SIZE - 10, 17)):
+                line = x + wave(seed + i, 210) * 16
+                draw.line([(line[y], y) for y in range(top, SIZE, 4)], 1, 3)
+                for j, y in enumerate(range(top + 2, SIZE - 10, 13)):
                     side = 1 if j % 2 else -1
-                    length = min(30, 10 + (y - top) * 0.16)
-                    draw.polygon([(line[y], y + 5), (line[y] + side * length * 0.5, y - 7), (line[y] + side * length, y - 13), (line[y] + side * length * 0.6, y + 2)], 1)
+                    length = min(34, 12 + (y - top) * 0.2)
+                    leaf = ((0, 3), (0.2, -5), (0.5, -11), (0.8, -15), (1.05, -23), (0.98, -11), (0.75, -3), (0.4, 2))
+                    draw.polygon([(line[y] + side * length * out, y + up) for out, up in leaf], 1)
         return paint(draw_kelp)
 
-    scene.fill(kelp(180, [(150, 262), (322, 236), (452, 290)]), "#1c4a55")
-    scene.fill(kelp(190, [(26, 128), (62, 238), (420, 172), (470, 96)]), "#122b3b")
-    scene.fill(hills(178, 450, 10, 200), "#0f2433")
+    scene.fill(kelp(180, [(66, 236), (440, 214)]), "#1f5a62")
+    scene.fill(kelp(190, [(18, 120), (468, 92)]), "#123548")
+
+    # The reef
+    random = np.random.default_rng(185)
+
+    def branch(draw: ImageDraw.ImageDraw, x: float, y: float, angle: float, length: float, width: float) -> None:
+        end_x, end_y = x + np.cos(angle) * length, y - np.sin(angle) * length
+        draw.line((x, y, end_x, end_y), 1, round(width))
+        draw.ellipse((end_x - width / 2, end_y - width / 2, end_x + width / 2, end_y + width / 2), 1)
+        if width > 3.4:
+            for turn in (-0.42, 0.38):
+                branch(draw, end_x, end_y, angle + turn + random.uniform(-0.15, 0.15), length * random.uniform(0.72, 0.92), width * 0.78)
+
+    def corals(*spots: tuple[float, float, float]) -> np.ndarray:
+        return paint(lambda draw: [branch(draw, x, y, np.pi / 2, size, size * 0.42) for x, y, size in spots])
+
+    scene.fill(corals((118, 420, 20), (352, 414, 19)), "#6d5c86")
+    scene.fill(corals((56, 428, 25), (292, 436, 15)), "#b0626b")
+    scene.fill(corals((412, 432, 26), (176, 438, 14)), "#c98a68")
+    body, lit = mounds([(90, 440, 30, 24), (16, 430, 34, 32), (372, 440, 26, 20), (464, 428, 36, 32), (226, 448, 24, 13)], (-0.05, -0.3))
+    scene.fill(body, "#2f5262")
+    scene.fill(lit, "#4c7776")
+    scene.fill(hills(178, 446, 7, 200), "#10293a")
     return scene.finish()
 
 
@@ -645,39 +757,69 @@ def mist() -> IndexedImage:
 
 def campfire() -> IndexedImage:
     scene = Scene()
-    scene.sky("#141b2c", "#273243", 2, 260, seed=15)
+    scene.sky("#121930", "#36435e", 3, 240, seed=15)
     random = np.random.default_rng(231)
-    scene.fill((random.random((SIZE, SIZE)) < 0.0012) & (Y < 200), "#8790a5")
-    scene.fill(forest(232, 262, 10, 330, 24, 105), "#1c2735")
-    middle, base = 240, 366
-    scene.fill(hills(233, 322, 7, 380), "#1a2029")
-    ground = np.hypot((X - middle) / 2.5, Y - base) + noise(234, 40, 14) * 6
-    on_ground = Y > 322 + wave(233, 380) * 7
-    for radius, color in ((92, "#2b2728"), (62, "#43302a"), (36, "#66412d")):
-        scene.fill(on_ground & (ground < radius), color)
 
-    embers, phase = trails(235, 13, cycle=9, step=8, sway=30, size=(2, 2), top=90, bottom=340, left=205, right=275)
-    scene.animate(embers & np.isin(scene.pixels, [0, 1, 3]), phase, pulse(9, 1.6) * 0.8, "#e89a55", -7)
+    def stars(draw: ImageDraw.ImageDraw) -> None:
+        for x, y, size in zip(random.uniform(0, SIZE, 170), random.uniform(0, 210, 170), random.random(170) ** 5 * 1.6):
+            draw.ellipse((x - size, y - size, x + size, y + size), 1)
+
+    scene.fill(paint(stars), "#a3a9b8")
+    peaks = 208 + np.abs((np.arange(SIZE) - 330) % 300 - 150) * -0.42 + 34 + wave(238, 60) * 7
+    scene.fill(Y > peaks, "#202a42")
+
+    # The trees are warmer around the fire
+    middle, base = 250, 348
+    trees = forest(232, 292, 6, 330, 32, 84)
+    glow = np.hypot((X - middle) * 0.62, Y - 326) + noise(239, 40, 40) * 8
+    for radius, color in ((999, "#172036"), (106, "#252537"), (72, "#382b37")):
+        scene.fill(trees & (glow < radius), color)
+
+    ground = np.hypot((X - middle) / 2.6, Y - base - 4) + noise(234, 60, 10) * 4
+    on_ground = Y > 318 + wave(233, 380) * 4
+    for radius, color in ((999, "#161c28"), (88, "#2b2529"), (60, "#4a302b"), (37, "#77462f")):
+        scene.fill(on_ground & (ground < radius), color)
+    flicker = np.array([0.1, 0.7, 0.3, 0.9, 0.5])
+    scene.animate(on_ground & (ground < 60), np.zeros((SIZE, SIZE)), flicker * 0.22, "#d98a4a", 4)
+
+    embers, phase = trails(235, 11, cycle=7, step=9, sway=30, size=(3, 2), top=110, bottom=300, left=218, right=282)
+    common = np.argsort(-np.bincount(scene.pixels[embers], minlength=64))[:3]
+    scene.animate(embers & np.isin(scene.pixels, common), phase, pulse(7, 1.6) * 0.95, "#f0a55c", -7)
+
+    # A tent, with light from the fire on its front
+    def polygon(*points: tuple[float, float]) -> np.ndarray:
+        return paint(lambda draw: draw.polygon(points, 1))
+
+    scene.fill(polygon((104, 252), (30, 268), (4, 334), (72, 342)), "#4a3a48")
+    scene.fill(polygon((104, 252), (72, 342), (158, 336)), "#a5623f")
+    scene.fill(polygon((105, 268), (92, 341), (134, 338)), "#33242c")
 
     # Three flames inside each other
-    height = np.clip((base - Y) / 112, 0, 1)
-    for scale, color, bright in ((1, "#b5522f", "#cf6d38"), (0.68, "#d5803f", "#e5a055"), (0.38, "#e8b868", "#f3d796")):
-        up = height / scale
-        sway = np.sin(Y / 21 + scale * 4) * 7 * up
-        width = 38 * scale * np.sqrt(np.clip(up * 5, 0, 1)) * np.clip(1 - up, 0, 1) ** 0.75 * (1 + wave(236, 34)[X] * 0.12)
-        flame = (np.abs(X - middle - sway) < width) & (Y < base)
+    flames = [(middle, 21, 104, -8), (middle - 19, 13, 66, -12), (middle + 19, 14, 76, 10), (middle - 33, 7, 34, -6), (middle + 33, 7, 38, 7)]
+    for scale, color, bright in ((1, "#b84f2c", "#d8743a"), (0.7, "#dc8339", "#eda853"), (0.42, "#eebb62", "#f8dc98")):
+        flame = tongues(flames, base, scale)
         scene.fill(flame, color)
-        scene.animate(flame, Y / 9 + np.abs(X - middle) / 9 + noise(237, 22, 30) * 2, pulse(10, 4), bright, -3.5)
+        scene.animate(flame, Y / 9 + np.abs(X - middle) / 9 + noise(237, 22, 30) * 2, pulse(7, 2.8), bright, -3)
 
     def logs(draw: ImageDraw.ImageDraw) -> None:
-        draw.line((196, 377, 284, 357), 1, 12)
-        draw.line((196, 357, 284, 377), 1, 12)
-        for angle in np.linspace(0, 2 * np.pi, 15)[:-1]:
-            x, y = middle + np.cos(angle) * 66, 374 + np.sin(angle) * 19
-            if np.sin(angle) > -0.3:
-                draw.ellipse((x - 11, y - 7, x + 11, y + 8), 1)
+        draw.line((middle - 46, 362, middle + 40, 342), 1, 12)
+        draw.line((middle - 40, 342, middle + 46, 362), 1, 12)
 
-    scene.fill(paint(logs), "#2a1f20")
+    scene.fill(paint(logs), "#3a2422")
+    ends = np.minimum(np.hypot(X - middle + 46, Y - 362), np.hypot(X - middle - 46, Y - 362))
+    scene.fill(ends < 7, "#a86a43")
+
+    stones = [(middle + np.cos(angle) * 66, 358 + np.sin(angle) * 17, 12, 9) for angle in np.linspace(-0.35, np.pi + 0.35, 10)]
+    body, lit = mounds(sorted(stones, key=lambda stone: stone[1]), (0, -0.4))
+    scene.fill(body, "#2a2328")
+    scene.fill(lit, "#6b4a40")
+
+    # Trees that are closer than the fire
+    def pines(draw: ImageDraw.ImageDraw) -> None:
+        for x, y, height in ((-24, 540, 440), (482, 540, 480), (436, 540, 300), (24, 540, 160)):
+            pine(draw, x, y, height)
+
+    scene.fill(paint(pines), "#0d1422")
     return scene.finish()
 
 
@@ -713,33 +855,87 @@ def dunes() -> IndexedImage:
 
 def volcano() -> IndexedImage:
     scene = Scene()
-    scene.sky("#241f31", "#6d4147", 4, 330, seed=17)
-    side = np.abs(np.arange(SIZE) - 240)
-    cone = 142 + np.maximum(side - 34, 0) ** 0.93 * 1.12 + wave(251, 50) * 5
-    cone[side < 34] = 150 + wave(252, 20)[side < 34] * 3
+    scene.sky("#1f1b36", "#a35a52", 5, 372, seed=17)
+    random = np.random.default_rng(251)
 
-    # Smoke that rises from the crater and is blown to the side
-    height = np.clip((152 - Y) / 152, 0, 1)
-    center = 240 + height**1.5 * 120
-    plume = np.abs(X - center) / (24 + height * 74) + noise(253, 48, 40) * 0.42
-    smoke = (plume < 0.85) & (Y < 156)
-    scene.fill(smoke, "#443640")
-    scene.fill(smoke & (plume < 0.42), "#574049")
-    scene.animate(smoke, Y / 15 + noise(254, 60, 40) * 3, pulse(12, 5) * 0.2, "#a5706a", -22)
+    def stars(draw: ImageDraw.ImageDraw) -> None:
+        for x, y, size in zip(random.uniform(0, SIZE, 90), random.uniform(0, 125, 90), random.random(90) ** 5 * 1.5):
+            draw.ellipse((x - size, y - size, x + size, y + size), 1)
 
-    scene.fill(Y > cone, "#2c2430")
-    scene.fill((Y > cone) & (X > 240 + wave(255, 60)[Y] * 14 + (Y - 150) * 0.12), "#231d29")
+    scene.fill(paint(stars), "#9a8fa6")
+
+    # Smoke that's blown to the side, lit by the crater from below
+    middle, top = 226, 150
+    puffs = []
+    for up in np.linspace(1, 0, 34):
+        size = 13 + up * 44
+        x = middle + up**1.5 * 190 + random.normal(0, 5 + up * 17)
+        puffs.append((x, top - 8 - up * 150 + random.normal(0, 3 + up * 12), size * random.uniform(0.8, 1.15), size * random.uniform(0.7, 0.95)))
+    body, lit = mounds(puffs, (-0.22, 0.3))
+    heat = np.hypot(X - middle, Y - top) + noise(253, 40, 40) * 14
+    for mask, colors in ((body, ("#3b3049", "#553a4a", "#7d4447")), (lit, ("#4f4058", "#7a4d54", "#c06a4c"))):
+        for limit, color in zip((999, 120, 62), colors):
+            scene.fill(mask & (heat < limit), color)
+
+    fountain = [(middle, 10, 82, 7), (middle - 5, 8, 40, -13), (middle + 5, 8, 50, 16)]
+    for scale, color in ((1, "#e07a38"), (0.6, "#fbcf78")):
+        scene.fill(tongues(fountain, top + 12, scale), color)
+
+    # The slope gets steeper on the way up
+    side = np.maximum(np.abs(np.arange(SIZE) - middle) - 24, 0)
+    cone = top + 270 * (1 - np.exp(-side / 135)) + wave(252, 37) * 3 * np.clip(side / 40, 0, 1)
+    half = 24 - 135 * np.log(np.clip(1 - (Y - top) / 270, 0.02, 1))
+    across = (X - middle) / half
+    mountain = Y > cone
+    ridges = np.sin(across * 13 + wave(254, 110)[Y] * 0.7 + noise(255, 60, 90) * 1.5)
+    light = ridges * 0.5 - across * 0.9
+    for limit, color in ((-9, "#241b30"), (-0.35, "#30233a"), (0.4, "#402c42")):
+        scene.fill(mountain & (light > limit), color)
+
+    # Lava follows the slope, and splits on its way down
     lava = np.zeros((SIZE, SIZE))
-    for seed, slope, width, end in ((261, -0.42, 7, 420), (263, 0.1, 9, 480), (265, 0.62, 5, 350), (267, -0.9, 4, 300)):
-        down = np.clip(Y - 148, 0, None)
-        line = 240 + slope * down + wave(seed, 120)[Y] * down * 0.09
-        half = (width + down * 0.018) * np.clip((end - Y) / 60, 0, 1) * (1 + wave(seed + 1, 70)[Y] * 0.3)
-        lava = np.maximum(lava, np.where((Y > 146) & (half > 0.5), 1.9 - np.abs(X - line) / np.maximum(half, 0.5), 0))
-    scene.fill(lava > 0, "#4f2a2c")
-    for limit, color in ((0.9, "#a8452d"), (1.4, "#cf6d38")):
+    for seed, start, turn, begin, end, width in (
+        (261, -0.42, -0.1, 150, 344, 4.5), (263, 0.12, 0, 150, 404, 6.5), (265, 0.6, 0, 150, 312, 4),
+        (263, 0.12, 0.24, 226, 366, 4.5), (261, -0.465, 0.25, 238, 318, 3.5),
+    ):
+        down = np.clip((Y - begin) / (end - begin), 0, 1)
+        line = middle + (start + turn * down) * half + wave(seed, 90)[Y] * 9 * np.clip((Y - 150) / 60, 0, 1)
+        thick = width * (0.6 + down * 0.9) * np.clip((1 - down) * 5, 0, 1) ** 0.5 * (1 + wave(seed + 1, 40)[Y] * 0.25)
+        inside = (Y >= begin) & (Y < end)
+        lava = np.maximum(lava, np.where(inside, 2 - np.abs(X - line) / np.maximum(thick, 0.1), 0))
+    scene.fill(mountain & (lava > 0), "#5c2b32")
+    for limit, color in ((1, "#c04a2c"), (1.5, "#e07a38")):
         scene.fill(lava > limit, color)
-    scene.animate(lava > 0.9, Y / 12 + noise(256, 26, 26) * 2.5, pulse(14, 5) * 0.55, "#f0b060", 24)
-    scene.fill(forest(257, 440, 12, 320, 26, 52), "#17131d")
+    scene.animate(lava > 1, Y / 12 + noise(256, 26, 26) * 2, pulse(10, 3.6) * 0.65, "#fbcf78", 16)
+
+    # Sparks fly out of the crater and fall back
+    sparks = np.zeros((SIZE, SIZE), dtype=bool)
+    phase = np.zeros((SIZE, SIZE))
+    for _ in range(22):
+        speed, height, start = random.normal(0, 34), random.uniform(35, 95), random.uniform(0, 8)
+        for i, time in enumerate(np.linspace(0.1, 1.9, 17)):
+            x, y = int(middle + speed * time), int(top - height * (1 - (time - 1) ** 2))
+            sparks[y : y + 2, x : x + 2] = True
+            phase[y : y + 2, x : x + 2] = start + i
+    common = np.argsort(-np.bincount(scene.pixels[sparks], minlength=64))[:2]
+    scene.animate(sparks & np.isin(scene.pixels, common), phase, pulse(8, 2) * 0.95, "#f8b560", 5)
+
+    # A lake that reflects the lava
+    shore = 404
+    scene.fill(forest(257, shore - 6, 3, 320, 60, 24), "#1b1526")
+    water = Y > shore
+    scene.fill(water, "#4a3044")
+    scene.fill(water & (Y > 436 + wave(258, 160) * 3), "#33233a")
+    random = np.random.default_rng(259)
+    glints = np.zeros((SIZE, SIZE), dtype=bool)
+    for y in range(shore + 4, SIZE, 4):
+        near = (y - shore) / (SIZE - shore)
+        for _ in range(7):
+            length = int(random.uniform(6, 18) + near * 22)
+            x = int(middle + 14 + random.normal(0, 26 + near * 30) - length / 2)
+            glints[y : y + 1 + round(near), x : x + length] = True
+            phase[y : y + 1 + round(near), x : x + length] = random.uniform(0, 8)
+    scene.animate(glints, phase, 0.15 + pulse(8, 3.5) * 0.7, "#e88a4a", 7)
     return scene.finish()
 
 
@@ -784,12 +980,88 @@ def bamboo() -> IndexedImage:
     return scene.finish()
 
 
+def supernova() -> IndexedImage:
+    scene = Scene()
+    scene.fill(Y >= 0, "#15132e")
+    random = np.random.default_rng(281)
+    middle_x, middle_y = 240, 164
+
+    # Everything stays above the clock
+    def stars(draw: ImageDraw.ImageDraw) -> None:
+        for x, y, size in zip(random.uniform(0, SIZE, 150), random.uniform(0, 352, 150), random.random(150) ** 5 * 1.7):
+            draw.ellipse((x - size, y - size, x + size, y + size), 1)
+
+    # Everything turns around the same tilted axis
+    tilt = -0.42
+    along = (X - middle_x) * np.cos(tilt) + (Y - middle_y) * np.sin(tilt)
+    across = (Y - middle_y) * np.cos(tilt) - (X - middle_x) * np.sin(tilt)
+    distance, angle = np.hypot(along, across / 0.74), np.arctan2(across / 0.74, along)
+
+    # Clouds of gas inside each other, with rays that are pulled along by the rotation
+    twisted = angle - distance / 150
+    rays = np.sin(twisted * 7) * 0.5 + np.sin(twisted * 12 + 1) * 0.3 + np.sin(twisted * 23 + 2) * 0.2
+    edge = distance * (1 + rays * 0.13) + noise(282, 80, 80) * 16 + noise(283, 26, 26) * 5
+    # Stars far away, with only the faintest ones behind the text. The panel blurs the bottom, so they're bigger there
+    far = np.random.default_rng(288)
+    for count, color, behind_text in ((560, "#3f3b66", True), (260, "#8580ab", False)):
+        def distant(draw: ImageDraw.ImageDraw) -> None:
+            for x, y, size in zip(far.uniform(0, SIZE, count), far.random(count) ** 0.6 * SIZE, far.uniform(0.2, 0.8, count)):
+                if behind_text or y < 362 or 204 < x < 302 or y > 468:
+                    size += np.clip((y - 290) / 80, 0, 1) * 1.1
+                    draw.ellipse((x - size, y - size, x + size, y + size), 1)
+
+        scene.fill(paint(distant), color)
+
+    scene.fill(edge < 216, "#26194a")
+    scene.fill(paint(stars), "#a9a4c4")
+    gas = [(178, "#472463"), (142, "#7c2f75"), (108, "#b8436f"), (78, "#e36a55"), (52, "#f3a552"), (30, "#fbdc93")]
+    for limit, color in gas:
+        scene.fill(edge < limit, color)
+
+    # Colder gas that's torn into arms
+    arms = np.cos(angle * 2 - distance / 24 + 0.6 + noise(284, 110, 110) * 0.5) + noise(285, 34, 34) * 0.1
+    arms -= np.clip((distance - 150) / 60, 0, 1) ** 2 * 0.25  # Thinner at the end
+    cold = (edge > 108) & (distance < 215)
+    scene.fill(cold & (arms > 0.86), "#2b6d92")
+    scene.fill(cold & (arms > 0.97), "#4bb3b0")
+
+    # Shock waves on their way out
+    scene.animate((edge < 108) & (edge >= 52), edge / 9 + rays, pulse(8, 3) * 0.38, "#ffd98a", 6)
+
+    # Shards that tumble along their orbits. Each one is drawn at every place that it goes through
+    count = 11
+    phase = np.zeros((SIZE, SIZE))
+
+    def shards(draw: ImageDraw.ImageDraw) -> None:
+        for radius in np.linspace(98, 242, 9) + random.uniform(-3, 3, 9):
+            size = random.choice((1, 1.4, 1.9, 2.5))
+            places = round(2 * np.pi * radius / (3.5 + size * 2.1) / count) * count  # Whole cycles, so there is no seam
+            corners = np.arange(5) / 5 * 2 * np.pi + random.uniform(-0.4, 0.4, 5)
+            reach = size * random.uniform(0.7, 1.3, 5)
+            start = random.uniform(0, count)
+            for i in range(places):
+                turn = 2 * np.pi * i / places
+                u, v = np.cos(turn) * radius, np.sin(turn) * radius * 0.74
+                x, y = middle_x + u * np.cos(tilt) - v * np.sin(tilt), middle_y + u * np.sin(tilt) + v * np.cos(tilt)
+                draw.polygon(list(zip(x + np.cos(corners + i * 0.4) * reach, y + np.sin(corners + i * 0.4) * reach)), 1)
+                phase[np.hypot(X - x, Y - y) < size * 1.4 + 1] = start + i
+
+    debris = paint(shards)
+    common = np.argsort(-np.bincount(scene.pixels[debris], minlength=64))[:4]
+    scene.animate(debris & np.isin(scene.pixels, common), phase, pulse(count, 1.7), "#ffdcae", -20)
+
+    # The star that's left
+    glow = np.minimum(np.abs(X - middle_x) * 9 + np.abs(Y - middle_y), np.abs(X - middle_x) + np.abs(Y - middle_y) * 9)
+    scene.fill((glow < 62) | (np.hypot(X - middle_x, Y - middle_y) < 11), "#fffaf0")
+    return scene.finish()
+
+
 SCENES: dict[str, Callable[[], IndexedImage]] = {
     scene.__name__: scene
     for scene in (
         rain, stars, waterfall, dunes, pond, aurora, meadow,
         snow, campfire, river, lake, bamboo, ocean, blossom,
-        fireflies, mist, volcano, underwater, autumn,
+        fireflies, mist, volcano, underwater, autumn, supernova,
     )
 }
 
