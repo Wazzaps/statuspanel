@@ -10,6 +10,7 @@ import hmac
 import itertools
 import os
 import struct
+import sys
 import zlib
 from collections.abc import Callable
 from enum import IntEnum
@@ -74,6 +75,9 @@ SEND_ATTEMPTS = 3
 RESULT_TIMEOUT = 5
 MIN_BYTES_PER_SECOND = 5000
 WELCOME_TIMEOUT = 5
+# macOS silently drops what doesn't fit in its queue (somewhere above 22KB), and bleak doesn't check for it. Waiting
+# for a response every this many messages, about 8KB, means that everything before it was sent
+MESSAGES_PER_RESPONSE = 16 if sys.platform == "darwin" else None
 
 
 class PanelError(Exception):
@@ -466,11 +470,12 @@ class Panel:
                 zlib.crc32(data),
             )
             await self._write(begin)
-            for offset in range(0, len(data), chunk_size):
+            for i, offset in enumerate(range(0, len(data), chunk_size), 1):
                 if future.done():
                     break  # Already failed, no point in sending the rest
                 header = IMAGE_DATA.pack(MSG_IMAGE_DATA, image_id, offset)
-                await self._write(header + data[offset : offset + chunk_size])
+                wait = MESSAGES_PER_RESPONSE is not None and i % MESSAGES_PER_RESPONSE == 0
+                await self._write(header + data[offset : offset + chunk_size], response=wait)
             return await self._wait_result(future, RESULT_TIMEOUT + len(data) / MIN_BYTES_PER_SECOND)
         finally:
             self._result = None
