@@ -17,6 +17,7 @@ are made up, so they are only in the previews for now, see desk_data.py.
 import argparse
 import asyncio
 import logging
+import random
 import time
 import webbrowser
 from collections import OrderedDict
@@ -436,7 +437,7 @@ class Desk:
         self.locked = locked
         self.blur = IDLE_BLUR
         self._manual_transition: Transition | None = None  # Set when the next change of the art comes from a swipe
-        self.scene_offset = 0  # From swiping, the art still changes every hour
+        self.scene_offset = 0  # From the random start and swiping, the art still changes every hour
         self._last_touch = -float("inf")  # Start with the minimal view
         self.page = self.home
         self.view = 0
@@ -1111,7 +1112,7 @@ async def main() -> None:
     parser.add_argument(
         "--locked", action="store_true", help="show a lock instead of the main page, and don't open any other page"
     )
-    parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of changing every hour")
+    parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of a random one that changes every hour")
     parser.add_argument(
         "--blur", metavar="SIZE", nargs=2, type=int, choices=range(1, 9), default=IDLE_BLUR,
         help="width and height of the blur at the bottom of the art, 1 is none (default: 8 8)",
@@ -1152,6 +1153,9 @@ async def main() -> None:
     if args.preview is not None:
         save_previews(desk, args.preview)
         return
+
+    if args.scene is None:
+        desk.scene_offset = random.randrange(len(art.SCENES))
 
     # These aren't connected to anything real yet, so hide them for now. The previews still have them
     desk.data.chats = []

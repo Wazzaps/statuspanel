@@ -17,7 +17,7 @@ These are the screens of `client/desk_demo.py`, with made up data:
 |:---:|:---:|:---:|
 | <img src="docs/pull-requests.png" width="260" alt="My pull requests"> | <img src="docs/reviews.png" width="260" alt="Reviews"> | <img src="docs/locked.png" width="260" alt="Locked mode"> |
 
-The art is animated, and changes every hour:
+The art is animated. It starts from a random one, and changes every hour:
 
 ![All of the art scenes](docs/scenes.png)
 
