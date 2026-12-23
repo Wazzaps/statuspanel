@@ -67,6 +67,11 @@ install_tools() {
 # vendor so that we never try to flash some unrelated serial device.
 find_port() {
     local tty vendor
+    if [[ "$(uname)" == Darwin ]]; then # No udev, but pyserial knows the vendor as well
+        "$PYTHON" -c 'from serial.tools.list_ports import comports
+print(next((p.device for p in comports() if p.vid in (0x1a86, 0x303a)), ""))'
+        return
+    fi
     for tty in /dev/ttyUSB* /dev/ttyACM*; do
         [[ -e "$tty" ]] || continue
         vendor="$(udevadm info -q property -n "$tty" 2>/dev/null | sed -n 's/^ID_VENDOR_ID=//p')"
