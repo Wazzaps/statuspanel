@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import time
+from collections.abc import Collection
 from datetime import datetime
 
 from desk_data import CiState, MockData, PrState, PullRequest, clean
@@ -21,10 +22,10 @@ KEEP_TIME = 10 * 60  # How long to show the last known ones when there's no conn
 QUERY = """
 query {
   viewer {
-    pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: 100, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes {
         title number url createdAt isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision
-        repository { name isArchived }
+        repository { name isArchived owner { login } }
         reviewRequests { totalCount }
         reviewThreads(first: 100) { nodes { isResolved } }
         commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
@@ -50,9 +51,14 @@ class GithubError(Exception):
     pass
 
 
-async def keep_pull_requests_updated(data: MockData) -> None:
-    """Replaces the made up pull requests, with none when there is no way to get them."""
+async def keep_pull_requests_updated(data: MockData, orgs: Collection[str] = ()) -> None:
+    """Replaces the made up pull requests, with none when there is no way to get them.
+
+    Only has the ones in repositories of `orgs`, if there are any. These can also be users.
+    """
     data.pull_requests = []
+    orgs = {org.lower() for org in orgs}
+    warned = False
     last_error = ""
     updated_at = 0.0
     unknown_retries = 0
@@ -60,6 +66,12 @@ async def keep_pull_requests_updated(data: MockData) -> None:
         interval = REFRESH_INTERVAL
         try:
             nodes = await fetch()
+            if orgs:
+                total = len(nodes)
+                nodes = [node for node in nodes if node["repository"]["owner"]["login"].lower() in orgs]
+                if total and not nodes and not warned:
+                    warned = True
+                    log.warning("none of the %d open pull requests are in %s", total, ", ".join(sorted(orgs)))
             data.pull_requests = [parse(node) for node in nodes]
             updated_at = time.monotonic()
             last_error = ""

@@ -57,7 +57,8 @@ Questions can be answered from the panel. Permissions can be given once or denie
 it's for. Things like "always allow" and commands that don't fit in the terminal need the computer. "Open on computer" shows the session there. Without Herdr or without sessions they are hidden.
 
 "My PRs" are my open pull requests on GitHub, checked every minute with its [command line tool](https://cli.github.com).
-The last pushed ones are first, and the ones without a push in 2 weeks are gray and don't count as needing attention. Run `gh auth login` once. Without it or without open pull requests they are hidden.
+The last pushed ones are first, and the ones without a push in 2 weeks are gray and don't count as needing attention. Use `--github-org NAME` to only
+show the ones of an organization or user, more than once for several. Run `gh auth login` once. Without it or without open pull requests they are hidden.
 
 Slack and the pull requests to review only exist with made up data, so for now they are just in the previews. To show
 them anyway remove the lines in `main()` of `client/desk_demo.py` that empty `chats` and `reviews`.

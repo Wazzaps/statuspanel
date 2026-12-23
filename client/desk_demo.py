@@ -22,7 +22,7 @@ import webbrowser
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
-from functools import cache
+from functools import cache, partial
 from itertools import groupby
 from pathlib import Path
 
@@ -1116,6 +1116,10 @@ async def main() -> None:
         "--blur", metavar="SIZE", nargs=2, type=int, choices=range(1, 9), default=IDLE_BLUR,
         help="width and height of the blur at the bottom of the art, 1 is none (default: 8 8)",
     )
+    parser.add_argument(
+        "--github-org", metavar="NAME", action="append", default=[],
+        help="only show pull requests in repositories of this organization or user, can be repeated (default: all)",
+    )
     parser.add_argument("--no-open", action="store_true", help="only log the links that would be opened")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every update and click")
     args = parser.parse_args()
@@ -1156,7 +1160,8 @@ async def main() -> None:
     updates = [
         asyncio.create_task(update(desk.data))
         for update in (
-            keep_meetings_updated, keep_weather_updated, keep_sessions_updated, keep_pull_requests_updated
+            keep_meetings_updated, keep_weather_updated, keep_sessions_updated,
+            partial(keep_pull_requests_updated, orgs=args.github_org),
         )
     ]
     try:
