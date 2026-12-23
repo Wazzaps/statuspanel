@@ -4,6 +4,7 @@
 # dependencies = [
 #     "bleak>=1.0", "cryptography>=42", "heatshrink2>=0.13", "numpy", "pillow>=10.1", "python-bidi>=0.6",
 #     "pyobjc-framework-EventKit>=10; sys_platform == 'darwin'",
+#     "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
 # ]
 # ///
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
@@ -39,6 +40,7 @@ from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Question, Review, Session, SessionState,
 )
 from desk_github import keep_pull_requests_updated
+from desk_lock import is_computer_locked
 from desk_weather import keep_weather_updated, set_up as set_up_weather
 from statuspanel import (
     Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Pull, Transition, Wipe,
@@ -88,6 +90,7 @@ PAGE_TRANSITION_TIME = 0.08
 
 IDLE_AFTER = 60
 LOCKED_IDLE_AFTER = 5
+LOCK_CHECK_INTERVAL = 0.25
 IDLE_VIEW = 255  # The rest are for pages
 IDLE_OPTIONS = {"view": IDLE_VIEW, "background": BACKGROUND, "autolock": False}
 IDLE_TEXT_OPACITY = (0.45, 0.85)  # Over dark and bright scenes
@@ -434,12 +437,13 @@ class Desk:
     """All of the pages, and which one is open."""
 
     def __init__(
-        self, data: MockData, open_url: Callable[[str], None], idle_after: float = IDLE_AFTER, scene: str | None = None,
+        self, data: MockData, open_url: Callable[[str], None], idle_after: float | None = None, scene: str | None = None,
         locked: bool = False,
     ):
+        """`idle_after` is the same when it's locked, and the default isn't."""
         self.data = data
         self.open_url = open_url
-        self.idle_after = idle_after
+        self._idle_after = idle_after
         self.scene = scene
         self.locked = locked
         self.blur = IDLE_BLUR
@@ -465,6 +469,28 @@ class Desk:
         self.open_url(url)
         self._toast = "Opened on your computer"
         self._toast_until = time.monotonic() + TOAST_TIME
+
+    @property
+    def idle_after(self) -> float:
+        if self._idle_after is not None:
+            return self._idle_after
+        return LOCKED_IDLE_AFTER if self.locked else IDLE_AFTER
+
+    @property
+    def is_idle(self) -> bool:
+        """Whether to show the minimal view."""
+        return time.monotonic() - self._last_touch >= self.idle_after
+
+    def set_locked(self, locked: bool) -> None:
+        """Locking starts the minimal view. Unlocking doesn't leave it, only a touch does."""
+        if locked == self.locked:
+            return
+        if locked and not self.is_idle:
+            self._manual_transition = Transition(Wipe.DOWN, PULL_DOWN_TRANSITION_TIME, blur=False)
+        if locked or self.is_idle:  # It may not be idle anymore with the longer time of when it isn't locked
+            self._last_touch = -float("inf")
+        self.locked = locked
+        log.info("locked" if locked else "unlocked")
 
     def touch(self) -> None:
         """Call on anything that means that someone is using the panel."""
@@ -515,7 +541,7 @@ class Desk:
     def render(self) -> tuple[Canvas | IdlePage, dict]:
         """Returns the page, and how to show it."""
         self.data.update()
-        if time.monotonic() - self._last_touch >= self.idle_after:
+        if self.is_idle:
             if self.page != self.home:
                 self.go(self.home)  # That's what a touch will wake up to
             return self.idle(), IDLE_OPTIONS
@@ -601,8 +627,6 @@ class Desk:
             left = end + arrow + 6
             canvas.text(left, middle, meeting.title, 20, TEXT, SEMIBOLD, anchor="lm", max_width=left_end - 2 - left)
             canvas.on_click((0, 0, left_end, height), lambda: self.go(self.meetings))
-        if self.locked:
-            canvas.actions.clear()  # Only to look at
         return canvas
 
     # Home
@@ -626,7 +650,7 @@ class Desk:
 
     def home(self) -> Canvas:
         if self.locked:
-            return self.lock_screen()  # Nothing on it can be clicked, so there's no way to the other pages
+            return self.lock_screen()  # There's no way to the other pages, see `PanelLoop.handle`
         canvas = Canvas()
         now = datetime.now()
 
@@ -1085,8 +1109,16 @@ class PanelLoop:
             self.desk.drag(touch, page)
         else:
             self.desk.touch()
-            if page is not None:
+            # What's on screen may be from before it was locked, or the other way around
+            if page is not None and not self.desk.locked:
                 page.click(touch.x, touch.y)
+
+
+async def keep_lock_updated(desk: Desk) -> None:
+    """Locks the panel together with the computer."""
+    while True:
+        desk.set_locked(is_computer_locked())
+        await asyncio.sleep(LOCK_CHECK_INTERVAL)
 
 
 def save_previews(desk: Desk, directory: Path) -> None:
@@ -1121,10 +1153,10 @@ async def main() -> None:
     )
     parser.add_argument(
         "--idle-after", metavar="SECONDS", type=float,
-        help=f"show the minimal view when not touched for this long (default: {IDLE_AFTER}, or {LOCKED_IDLE_AFTER} with --locked)",
+        help=f"show the minimal view when not touched for this long (default: {IDLE_AFTER}, or {LOCKED_IDLE_AFTER} when locked)",
     )
     parser.add_argument(
-        "--locked", action="store_true", help="show a lock instead of the main page, and don't open any other page"
+        "--locked", action="store_true", help="always show a lock instead of the main page, and not only when the computer is locked"
     )
     parser.add_argument("--scene", choices=art.SCENES, help="start from this one, instead of a random one that changes every hour")
     parser.add_argument(
@@ -1159,10 +1191,7 @@ async def main() -> None:
         else:
             asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
 
-    idle_after = args.idle_after
-    if idle_after is None:
-        idle_after = LOCKED_IDLE_AFTER if args.locked else IDLE_AFTER
-    desk = Desk(MockData(), open_url, idle_after, args.scene, args.locked)
+    desk = Desk(MockData(), open_url, args.idle_after, args.scene, args.locked)
     desk.blur = tuple(args.blur)
     if args.preview is not None:
         save_previews(desk, args.preview)
@@ -1182,6 +1211,8 @@ async def main() -> None:
             partial(keep_pull_requests_updated, orgs=args.github_org),
         )
     ]
+    if not args.locked:
+        updates.append(asyncio.create_task(keep_lock_updated(desk)))
     try:
         while True:
             try:
