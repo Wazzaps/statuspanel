@@ -20,6 +20,7 @@ from typing import NamedTuple
 import heatshrink2
 import numpy as np
 from bleak import BleakClient, BleakScanner
+from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -76,6 +77,7 @@ RESULT_TIMEOUT = 5
 MIN_BYTES_PER_SECOND = 5000
 WELCOME_TIMEOUT = 5
 # When the connection is lost because the computer goes to sleep, macOS drops what we send and bleak waits forever
+CONNECT_TIMEOUT = 20
 RESPONSE_TIMEOUT = 10
 DISCONNECT_TIMEOUT = 5
 # macOS silently drops what doesn't fit in its queue (somewhere above 22KB), and bleak doesn't check for it. Waiting
@@ -297,19 +299,28 @@ def encode_image(image: Image.Image) -> EncodedImage:
     return EncodedImage(image.width, image.height, compress(pixels.astype("<u2").tobytes()))
 
 
-async def disconnect(client: BleakClient) -> None:
+async def disconnect(client: BleakClient, device: BLEDevice) -> None:
     try:
         async with asyncio.timeout(DISCONNECT_TIMEOUT):
             await client.disconnect()
     except TimeoutError:
         pass  # Already lost
+    finally:
+        if sys.platform == "darwin":
+            # After sleeping bleak thinks that it's disconnected, but macOS keeps the connection for as long as this
+            # object exists, and nobody can find the panel until then
+            _, manager = device.details
+            manager.central_manager = None
 
 
 class Panel:
     """A connected panel, use `Panel.connect` to get one."""
 
-    def __init__(self, client: BleakClient, disconnected: asyncio.Event, session: Session, max_write_size: int):
+    def __init__(
+        self, client: BleakClient, device: BLEDevice, disconnected: asyncio.Event, session: Session, max_write_size: int,
+    ):
         self._client = client
+        self._device = device
         self._session = session
         self._welcome = asyncio.Event()
         self._disconnected = disconnected
@@ -343,19 +354,20 @@ class Panel:
 
         disconnected = asyncio.Event()
         client = BleakClient(device, disconnected_callback=lambda _: disconnected.set())
-        await client.connect()
         try:
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                await client.connect()
             async with asyncio.timeout(RESPONSE_TIMEOUT):
                 info = await client.read_gatt_char(INFO_UUID)
                 if info[0] != PROTOCOL_VERSION:
                     raise PanelError(f"panel speaks protocol version {info[0]}, expected {PROTOCOL_VERSION}")
                 _, max_write_size, nonce = INFO.unpack(info)
-                panel = cls(client, disconnected, Session(key, nonce), max_write_size)
+                panel = cls(client, device, disconnected, Session(key, nonce), max_write_size)
                 await client.start_notify(EVENT_UUID, panel._handle_event)
                 await panel._handshake()
             return panel
         except BaseException as e:
-            await disconnect(client)
+            await disconnect(client, device)
             if isinstance(e, TimeoutError):
                 raise PanelError("panel didn't answer") from e
             raise
@@ -371,7 +383,7 @@ class Panel:
         return self
 
     async def __aexit__(self, *_) -> None:
-        await disconnect(self._client)
+        await disconnect(self._client, self._device)
 
     async def show(
         self,
