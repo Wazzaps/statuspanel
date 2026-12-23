@@ -9,8 +9,8 @@
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
 
 Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
-a calm animated scene with only what needs attention. Meetings and weather are from macOS and Claude sessions are
-from Herdr, all of them are hidden if there are none. The rest of the data is made up, see desk_data.py.
+a calm animated scene with only what needs attention. Meetings and weather are from macOS, Claude sessions from
+Herdr and my pull requests from GitHub, all of them are hidden if there are none. The rest of the data is made up, see desk_data.py.
 """
 
 import argparse
@@ -36,6 +36,7 @@ from desk_claude import URL_PREFIX, keep_sessions_updated, open_terminal
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Question, Review, Session, SessionState,
 )
+from desk_github import keep_pull_requests_updated
 from desk_weather import keep_weather_updated, set_up as set_up_weather
 from statuspanel import (
     Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Pull, Transition, Wipe,
@@ -96,20 +97,30 @@ MIN_STATUSLINE_COLORS = 16
 STATUSLINE_HEIGHT = 42
 MEETING_NOTICE = timedelta(minutes=30)
 
-CI_COLORS = {CiState.RUNNING: AMBER, CiState.SUCCESS: GREEN, CiState.FAILED: RED}
+CI_COLORS = {CiState.RUNNING: AMBER, CiState.SUCCESS: GREEN, CiState.FAILED: RED, CiState.NONE: FAINT}
 PR_COLORS = {
     PrState.MERGE_QUEUE_FAILED: RED,
+    PrState.CHANGES_REQUESTED: AMBER,
     PrState.CONVERSATIONS: AMBER,
+    PrState.CONFLICTS: AMBER,
     PrState.MERGEABLE: GREEN,
+    PrState.APPROVED: GREEN,
     PrState.MERGE_QUEUE: BLUE,
     PrState.WAITING_REVIEW: MUTED,
+    PrState.OPEN: MUTED,
+    PrState.DRAFT: FAINT,
 }
 PR_SHORT_NAMES = {
     PrState.MERGE_QUEUE_FAILED: "Queue failed",
+    PrState.CHANGES_REQUESTED: "Changes",
     PrState.CONVERSATIONS: "Open threads",
+    PrState.CONFLICTS: "Conflicts",
     PrState.MERGEABLE: "Mergeable",
+    PrState.APPROVED: "Approved",
     PrState.MERGE_QUEUE: "In queue",
     PrState.WAITING_REVIEW: "In review",
+    PrState.OPEN: "Open",
+    PrState.DRAFT: "Drafts",
 }
 SESSION_COLORS = {SessionState.WAITING: AMBER, SessionState.RUNNING: BLUE, SessionState.IDLE: FAINT}
 CHAT_COLORS = {ChatKind.VIP: AMBER, ChatKind.DM: BLUE, ChatKind.GROUP: MUTED}
@@ -649,9 +660,12 @@ class Desk:
             for state in PrState
         ]
         # There's only room for a few, so go by what needs my attention the most
-        priority = {RED: 0, GREEN: 1, AMBER: 2, BLUE: 3, MUTED: 4}
+        priority = {RED: 0, GREEN: 1, AMBER: 2, BLUE: 3, MUTED: 4, FAINT: 5}
         states = sorted((state for state in states if state[0]), key=lambda state: priority[state[2]])
-        self._home_counts(canvas, boxes[2], "My PRs", self.pull_requests, states[:3], len(self.data.pull_requests))
+        if self.data.pull_requests:
+            self._home_counts(canvas, boxes[2], "My PRs", self.pull_requests, states[:3], len(self.data.pull_requests))
+        else:
+            boxes[3] = (*boxes[2][:2], *boxes[3][2:])
 
         self._home_reviews(canvas, boxes[3], now)
         return canvas
@@ -900,19 +914,19 @@ class Desk:
             canvas.card((x + 2, middle - 10, x + 22, middle + 10), RAISED, 5)
 
     def pull_requests(self) -> Canvas:
-        def urgency(pr: PullRequest) -> int:
-            return -1 if pr.ci == CiState.FAILED else list(PrState).index(pr.state)
-
-        pull_requests = sorted(self.data.pull_requests, key=urgency)
+        pull_requests = sorted(self.data.pull_requests, key=lambda pr: pr.pushed, reverse=True)
         canvas = self._page("My PRs", len(pull_requests) * (104 + GAP) - GAP)
         for box, pr in zip(self._rows(canvas, len(pull_requests), 104), pull_requests):
             left, top, right, _ = box
             canvas.card(box)
             canvas.on_click(box, lambda pr=pr: self.open_on_pc(pr.url))
-            canvas.text(left + 16, top + 34, pr.title, 23, weight=BOLD, max_width=right - left - 32)
-            canvas.text(left + 16, top + 59, f"{pr.repo} #{pr.number}", 18, MUTED, SEMIBOLD)
-            end = canvas.pill(left + 16, top + 83, pr.ci.value, CI_COLORS[pr.ci])
-            canvas.pill(max(end + 20, left + 160), top + 83, pr.state.value, PR_COLORS[pr.state])
+            title_color, repo_color, ci_color, state_color = (
+                (FAINT,) * 4 if pr.is_stale else (TEXT, MUTED, CI_COLORS[pr.ci], PR_COLORS[pr.state])
+            )
+            canvas.text(left + 16, top + 34, pr.title, 23, title_color, BOLD, max_width=right - left - 32)
+            canvas.text(left + 16, top + 59, f"{pr.repo} #{pr.number}", 18, repo_color, SEMIBOLD)
+            end = canvas.pill(left + 16, top + 83, pr.ci.value, ci_color)
+            canvas.pill(max(end + 20, left + 160), top + 83, pr.state.value, state_color)
         return canvas
 
     def reviews(self) -> Canvas:
@@ -1130,7 +1144,9 @@ async def main() -> None:
 
     updates = [
         asyncio.create_task(update(desk.data))
-        for update in (keep_meetings_updated, keep_weather_updated, keep_sessions_updated)
+        for update in (
+            keep_meetings_updated, keep_weather_updated, keep_sessions_updated, keep_pull_requests_updated
+        )
     ]
     try:
         while True:

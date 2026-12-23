@@ -1,5 +1,5 @@
-"""Everything that the desk demo shows. It's all made up, except for the meetings, weather and Claude
-sessions, see desk_calendar.py, desk_weather.py and desk_claude.py.
+"""Everything that the desk demo shows. It's all made up, except for the meetings, weather, Claude
+sessions and my pull requests, see desk_calendar.py, desk_weather.py, desk_claude.py and desk_github.py.
 
 To use real data write another class with the same fields and methods as `MockData`.
 """
@@ -77,18 +77,29 @@ class Session:
     """For real sessions, the made up ones continue by themselves"""
 
 
+STALE_PR_AGE = timedelta(weeks=2)  # Since the last push
+
+
 class CiState(Enum):
     RUNNING = "CI running"
     SUCCESS = "CI passed"
     FAILED = "CI failed"
+    NONE = "No CI"
 
 
 class PrState(Enum):
+    """By how much it needs my attention"""
+
     MERGE_QUEUE_FAILED = "Failed merge queue"
+    CHANGES_REQUESTED = "Changes requested"
     CONVERSATIONS = "Open conversations"
+    CONFLICTS = "Merge conflicts"
     MERGEABLE = "Mergeable"
+    APPROVED = "Approved"
     MERGE_QUEUE = "In merge queue"
     WAITING_REVIEW = "Waiting for review"
+    OPEN = "Open"
+    DRAFT = "Draft"
 
 
 @dataclass
@@ -98,13 +109,23 @@ class PullRequest:
     number: int
     ci: CiState
     state: PrState
+    pushed: datetime
     url: str = "https://github.com/pulls"
+
+    @property
+    def is_stale(self) -> bool:
+        return datetime.now() - self.pushed >= STALE_PR_AGE
 
     @property
     def is_actionable(self) -> bool:
         """Whether I have something to do about it, and not just wait for the CI, a review or the merge queue."""
-        if self.ci == CiState.SUCCESS:
-            return self.state in (PrState.MERGE_QUEUE_FAILED, PrState.CONVERSATIONS, PrState.MERGEABLE)
+        if self.state == PrState.DRAFT or self.is_stale:
+            return False
+        if self.ci in (CiState.SUCCESS, CiState.NONE):
+            return self.state in (
+                PrState.MERGE_QUEUE_FAILED, PrState.CHANGES_REQUESTED, PrState.CONVERSATIONS, PrState.CONFLICTS,
+                PrState.MERGEABLE,
+            )
         return self.ci == CiState.FAILED
 
 
@@ -175,12 +196,18 @@ class MockData:
             Session("5", "Write release notes", "webapp", idle, "Done, the notes for 2.8 are in CHANGELOG.md."),
         ]
         self.pull_requests = [
-            PullRequest("Retry uploads with backoff", "backend", 1482, CiState.SUCCESS, PrState.MERGE_QUEUE_FAILED),
-            PullRequest("Decode images twice as fast", "statuspanel", 31, CiState.FAILED, PrState.WAITING_REVIEW),
-            PullRequest("Warm color theme", "webapp", 902, CiState.SUCCESS, PrState.CONVERSATIONS),
-            PullRequest("Drop the legacy login page", "webapp", 897, CiState.SUCCESS, PrState.MERGEABLE),
-            PullRequest("Pin the toolchain version", "statuspanel", 29, CiState.SUCCESS, PrState.MERGE_QUEUE),
-            PullRequest("Rate limit per account", "backend", 1490, CiState.RUNNING, PrState.WAITING_REVIEW),
+            PullRequest("Retry uploads with backoff", "backend", 1482, CiState.SUCCESS, PrState.MERGE_QUEUE_FAILED,
+                        now - timedelta(hours=3)),
+            PullRequest("Decode images twice as fast", "statuspanel", 31, CiState.FAILED, PrState.WAITING_REVIEW,
+                        now - timedelta(minutes=20)),
+            PullRequest("Warm color theme", "webapp", 902, CiState.SUCCESS, PrState.CONVERSATIONS,
+                        now - timedelta(hours=6)),
+            PullRequest("Drop the legacy login page", "webapp", 897, CiState.SUCCESS, PrState.MERGEABLE,
+                        now - timedelta(days=1)),
+            PullRequest("Pin the toolchain version", "statuspanel", 29, CiState.SUCCESS, PrState.MERGE_QUEUE,
+                        now - timedelta(days=2)),
+            PullRequest("Rate limit per account", "backend", 1490, CiState.RUNNING, PrState.WAITING_REVIEW,
+                        now - timedelta(days=3)),
         ]
         self.reviews = [
             Review("Add audit log export", "backend", 1475, "Lena", now - timedelta(days=4, hours=3)),

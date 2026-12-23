@@ -56,6 +56,9 @@ The Claude sessions are the ones that run in [Herdr](https://herdr.dev), and cha
 Questions can be answered from the panel. Permissions can be given once or denied there, after showing all of what
 it's for. Things like "always allow" and commands that don't fit in the terminal need the computer. "Open on computer" shows the session there. Without Herdr or without sessions they are hidden.
 
+"My PRs" are my open pull requests on GitHub, checked every minute with its [command line tool](https://cli.github.com).
+The last pushed ones are first, and the ones without a push in 2 weeks are gray and don't count as needing attention. Run `gh auth login` once. Without it or without open pull requests they are hidden. The ones to review are still made up.
+
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
