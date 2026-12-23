@@ -49,7 +49,8 @@ behind it. The statusline is still there, but does nothing. Use `--locked` to al
 The meetings are real on macOS, from the Calendar app. It asks for permission the first time, in the name of
 your terminal. Without it, on a day without meetings and on other systems the meetings are hidden.
 
-The weather is also the one of macOS, at the current location. Only the Shortcuts app can get it, so run
+The weather is also the one of macOS, at the current location. If that can't be found it's of Tel Aviv. For another
+place change `DEFAULT_LOCATION` and `DEFAULT_COORDINATES` in `client/desk_weather.py` before adding the shortcut. Only the Shortcuts app can get it, so run
 `./client/desk_demo.py --setup-weather` once and click "Add Shortcut". Without it and on other systems
 the weather is hidden. macOS shows an icon in the menu bar whenever it runs, turn off Shortcuts in
 System Settings > Menu Bar > Live Activities to hide it.
