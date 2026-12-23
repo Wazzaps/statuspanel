@@ -25,7 +25,7 @@ Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
 
     ./idf.sh flash            # build and flash, add `monitor` to see the logs
     ./client/demo.py -v       # keeps a small dashboard up to date
-    ./client/desk_demo.py -v  # meetings, weather, Slack, Claude and GitHub, with made up data
+    ./client/desk_demo.py -v  # meetings, weather, Slack, Claude and GitHub, mostly with made up data
 
 The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
 `.esp/`, about 4GB. Any other `idf.py` command works through it as well.
@@ -36,13 +36,16 @@ The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolc
   `panel.on_click`. `client/demo.py` is a small example of using it.
 - `client/desk_demo.py` is a bigger one, with pages and lists. Its data comes from
   `client/desk_data.py`, replace that to show real things. Use `--preview DIR` to work on
-  the design without a panel. The font is Nunito, see `client/fonts/OFL.txt` for its license.
+  the design without a panel, always with made up data. The font is Nunito, see `client/fonts/OFL.txt` for its license.
 
 When it starts, and after a minute without a touch, the desk demo shows a calm scene from
 `client/art.py`, with a small statusline of what needs attention. A touch brings the rest back, and
 pulling down from the top of the main page opens it, following the finger. Swipe sideways to switch
 to another scene. Use `--scene NAME` and `--idle-after SECONDS` to try it. With `--locked` there is
 only a lock screen and the art. The statusline is still there, but does nothing.
+
+The meetings are real on macOS, from the Calendar app. It asks for permission the first time, in the name of
+your terminal. Without it, on a day without meetings and on other systems the meetings are hidden.
 
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 

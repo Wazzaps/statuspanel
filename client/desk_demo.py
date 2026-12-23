@@ -1,12 +1,16 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["bleak>=1.0", "cryptography>=42", "heatshrink2>=0.13", "numpy", "pillow>=10.1"]
+# dependencies = [
+#     "bleak>=1.0", "cryptography>=42", "heatshrink2>=0.13", "numpy", "pillow>=10.1", "python-bidi>=0.6",
+#     "pyobjc-framework-EventKit>=10; sys_platform == 'darwin'",
+# ]
 # ///
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
 
 Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
-a calm animated scene with only what needs attention. The data is made up, see desk_data.py.
+a calm animated scene with only what needs attention. Meetings are from the calendar of macOS, and hidden if there
+are none today. The rest of the data is made up, see desk_data.py.
 """
 
 import argparse
@@ -18,13 +22,16 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from functools import cache
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
+from bidi.algorithm import get_display
 from bleak.exc import BleakError
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 import art
+from desk_calendar import keep_meetings_updated
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
@@ -36,6 +43,8 @@ from statuspanel import (
 log = logging.getLogger("desk")
 
 FONT = Path(__file__).parent / "fonts" / "Nunito.ttf"
+# Nunito has no Hebrew. This one comes with macOS, where the meetings are real
+HEBREW_FONT = Path("/System/Library/Fonts/SFHebrewRounded.ttf")
 REGULAR, SEMIBOLD, BOLD = 500, 650, 800
 
 BACKGROUND = "#241b18"
@@ -107,10 +116,29 @@ Action = Callable[[], None]
 
 
 @cache
-def get_font(size: int, weight: int) -> ImageFont.FreeTypeFont:
-    font = ImageFont.truetype(FONT, size)
+def get_font(size: int, weight: int, path: Path = FONT) -> ImageFont.FreeTypeFont:
+    font = ImageFont.truetype(path, size)
     font.set_variation_by_axes([weight])
     return font
+
+
+def is_hebrew(char: str) -> bool:
+    return "\u0590" <= char <= "\u05ff"
+
+
+def split_by_font(text: str, size: int, weight: int) -> list[tuple[ImageFont.FreeTypeFont, str]]:
+    """The parts of a line from left to right, each with the font to draw it with."""
+    font = get_font(size, weight)
+    if not any(map(is_hebrew, text)) or not HEBREW_FONT.exists():
+        return [(font, text)]
+    hebrew_font = get_font(size, weight, HEBREW_FONT)
+    return [
+        (hebrew_font if hebrew else font, "".join(part)) for hebrew, part in groupby(get_display(text), is_hebrew)
+    ]
+
+
+def text_width(text: str, size: int, weight: int) -> float:
+    return sum(font.getlength(part) for font, part in split_by_font(text, size, weight))
 
 
 def soften(mask: Image.Image) -> Image.Image:
@@ -165,17 +193,27 @@ class Canvas:
         anchor: str = "ls", max_width: int | None = None,
     ) -> int:
         """Draw a single line, by default with `y` as the baseline. Returns its width."""
-        font = get_font(size, weight)
-        if max_width is not None and font.getlength(text) > max_width:
-            while text and font.getlength(text + "…") > max_width:
+        if max_width is not None and text_width(text, size, weight) > max_width:
+            while text and text_width(text + "…", size, weight) > max_width:
                 text = text[:-1]
             text = text.rstrip() + "…"
-        left, top, right, bottom = map(int, font.getbbox(text, anchor=anchor))
-        width, height = right - left + 2, bottom - top + 2
-        mask = Image.new("L", (width, height))
-        ImageDraw.Draw(mask).text((-left, -top), text, 255, font, anchor=anchor)
-        self.image.paste(color, (x + left, y + top), soften(mask))
-        return round(font.getlength(text))
+        parts = split_by_font(text, size, weight)
+        total = text_width(text, size, weight)
+        if len(parts) > 1:
+            x -= round({"l": 0, "m": total / 2, "r": total}[anchor[0]])
+            # The middle depends on the font, so put all of them on the baseline of the usual one
+            if anchor[1] == "m":
+                font = get_font(size, weight)
+                y += font.getbbox("x", anchor="lm")[1] - font.getbbox("x", anchor="ls")[1]
+            anchor = "ls"
+        offset = 0.0
+        for font, part in parts:
+            left, top, right, bottom = map(int, font.getbbox(part, anchor=anchor))
+            mask = Image.new("L", (right - left + 2, bottom - top + 2))
+            ImageDraw.Draw(mask).text((-left, -top), part, 255, font, anchor=anchor)
+            self.image.paste(color, (x + round(offset) + left, y + top), soften(mask))
+            offset += font.getlength(part)
+        return round(total)
 
     def paragraph(self, x: int, y: int, text: str, size: int, max_width: int, color: str = TEXT, weight: int = REGULAR) -> int:
         """Draw wrapped text, with `y` as the top. Returns where it ends."""
@@ -535,13 +573,17 @@ class Desk:
         canvas.text(SIZE - MARGIN, 87, weather.rain, 18, MUTED, SEMIBOLD, anchor="rs")
         canvas.text(SIZE - MARGIN, 109, f"Wind {weather.wind_kmh} km/h", 18, MUTED, SEMIBOLD, anchor="rs")
 
-        self._home_meeting(canvas, (MARGIN, 124, SIZE - MARGIN, 208), now)
+        top = 124
+        if self.data.meetings:
+            self._home_meeting(canvas, (MARGIN, top, SIZE - MARGIN, top + 84), now)
+            top += 84 + GAP
 
+        # These take the place of the meeting if there is none
         width = (SIZE - 2 * MARGIN - GAP) // 2
-        height = 118
+        height = (SIZE - MARGIN - GAP - top) // 2
         boxes = [
             (x, y, x + width, y + height)
-            for y in (218, 218 + height + GAP)
+            for y in (top, top + height + GAP)
             for x in (MARGIN, MARGIN + width + GAP)
         ]
 
@@ -578,8 +620,11 @@ class Desk:
             canvas.text(left + 18, (top + bottom) // 2, "No more meetings today", 24, MUTED, SEMIBOLD, anchor="lm")
             return
         canvas.text(left + 18, top + 36, meeting.title, 25, weight=BOLD, max_width=right - left - 36)
-        canvas.text(right - 18, top + 66, format_countdown(meeting.start - now), 22, AMBER, BOLD, anchor="rs")
-        canvas.text(left + 18, top + 66, f"{meeting.start:%H:%M}  ·  {meeting.room}", 20, MUTED, SEMIBOLD)
+        countdown = canvas.text(right - 18, top + 66, format_countdown(meeting.start - now), 22, AMBER, BOLD, anchor="rs")
+        # Separately from the room, that may be written from right to left
+        start = f"{meeting.start:%H:%M}" + ("  ·  " if meeting.room else "")
+        x = left + 18 + canvas.text(left + 18, top + 66, start, 20, MUTED, SEMIBOLD)
+        canvas.text(x, top + 66, meeting.room, 20, MUTED, SEMIBOLD, max_width=right - 18 - countdown - 12 - x)
 
     def _home_title(self, canvas: Canvas, box: Box, title: str, page: Callable[[], Canvas], total: int | None) -> None:
         canvas.card(box)
@@ -588,6 +633,11 @@ class Desk:
         if total is not None:
             canvas.text(box[2] - 16, box[1] + 28, str(total), 20, MUTED, BOLD, anchor="rs")
 
+    def _home_rows(self, box: Box) -> list[int]:
+        """The baselines of the 3 rows under the title, spread over the height of the card."""
+        step = (box[3] - box[1] - 43) // 3
+        return [box[1] + 43 + step // 2 + i * step for i in range(3)]
+
     def _home_counts(
         self, canvas: Canvas, box: Box, title: str, page: Callable[[], Canvas],
         counts: list[tuple[int, str, str]], total: int | None = None,
@@ -595,8 +645,7 @@ class Desk:
         self._home_title(canvas, box, title, page, total)
         if not counts:
             canvas.text(box[0] + 16, box[1] + 64, "All clear", 20, FAINT, SEMIBOLD)
-        for i, (count, label, color) in enumerate(counts):
-            y = box[1] + 55 + i * 25
+        for y, (count, label, color) in zip(self._home_rows(box), counts):
             canvas.text(box[0] + 28, y, str(count), 21, color if count else FAINT, BOLD, anchor="ms")
             canvas.text(box[0] + 48, y, label, 19, TEXT if count else FAINT, SEMIBOLD, max_width=box[2] - box[0] - 58)
 
@@ -605,8 +654,7 @@ class Desk:
         self._home_title(canvas, box, "To review", self.reviews, len(reviews))
         if not reviews:
             canvas.text(box[0] + 16, box[1] + 64, "All clear", 20, FAINT, SEMIBOLD)
-        for i, review in enumerate(reviews[:3]):
-            y = box[1] + 55 + i * 25
+        for i, (y, review) in enumerate(zip(self._home_rows(box), reviews)):
             canvas.text(box[0] + 16, y, format_age(now - review.requested), 19, AMBER if i == 0 else MUTED, BOLD)
             canvas.text(box[0] + 58, y, review.title, 19, weight=SEMIBOLD, max_width=box[2] - box[0] - 70)
 
@@ -651,12 +699,16 @@ class Desk:
         canvas.text(left + 16, top + 64, f"{meeting.end:%H:%M}", 18, FAINT if past else MUTED, SEMIBOLD)
         width = right - left - 112
         canvas.text(left + 98, top + 37, meeting.title, 23, FAINT if past else TEXT, BOLD, max_width=width)
-        room = meeting.room
-        if current:
-            room += "  ·  now"
-        elif upcoming:
-            room += f"  ·  {format_countdown(meeting.start - now)}"
-        canvas.text(left + 98, top + 64, room, 19, FAINT if past else MUTED, SEMIBOLD, max_width=width)
+        color = FAINT if past else MUTED
+        when = "now" if current else format_countdown(meeting.start - now) if upcoming else ""
+        if meeting.room and when:
+            when = f"  ·  {when}"
+        # A long room shouldn't hide the time
+        room_width = canvas.text(
+            left + 98, top + 64, meeting.room, 19, color, SEMIBOLD,
+            max_width=width - round(get_font(19, SEMIBOLD).getlength(when)),
+        )
+        canvas.text(left + 98 + room_width, top + 64, when, 19, color, SEMIBOLD)
 
     def slack(self) -> Canvas:
         section_height, row_height = 38, 78
@@ -920,7 +972,7 @@ def save_previews(desk: Desk, directory: Path) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
-    parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel")
+    parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel, with made up meetings")
     parser.add_argument(
         "--idle-after", metavar="SECONDS", type=float,
         help=f"show the minimal view when not touched for this long (default: {IDLE_AFTER}, or {LOCKED_IDLE_AFTER} with --locked)",
@@ -954,15 +1006,19 @@ async def main() -> None:
         save_previews(desk, args.preview)
         return
 
-    while True:
-        try:
-            log.info("looking for the panel")
-            async with await Panel.connect(args.address) as panel:
-                log.info("connected")
-                await PanelLoop(panel, desk).run()
-        except (PanelError, BleakError, TimeoutError, OSError) as e:
-            log.warning("%s, trying again", e or type(e).__name__)
-            await asyncio.sleep(1)
+    calendar = asyncio.create_task(keep_meetings_updated(desk.data))
+    try:
+        while True:
+            try:
+                log.info("looking for the panel")
+                async with await Panel.connect(args.address) as panel:
+                    log.info("connected")
+                    await PanelLoop(panel, desk).run()
+            except (PanelError, BleakError, TimeoutError, OSError) as e:
+                log.warning("%s, trying again", e or type(e).__name__)
+                await asyncio.sleep(1)
+    finally:
+        await cancel(calendar)
 
 
 if __name__ == "__main__":

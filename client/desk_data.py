@@ -1,4 +1,4 @@
-"""Everything that the desk demo shows. It's all made up for now.
+"""Everything that the desk demo shows. It's all made up, except for the meetings, see desk_calendar.py.
 
 To use real data write another class with the same fields and methods as `MockData`.
 """
@@ -15,7 +15,7 @@ class Meeting:
     start: datetime
     end: datetime
     title: str
-    room: str
+    room: str  # May be empty
 
 
 @dataclass
