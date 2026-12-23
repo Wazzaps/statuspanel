@@ -220,7 +220,7 @@ class MockData:
     def update(self) -> None:
         """Called before every render."""
         now = time.monotonic()
-        if now >= self._next_message:
+        if self.chats and now >= self._next_message:
             self._next_message = now + random.uniform(15, 40)
             random.choice(self.chats).unread += 1
         for session in self.sessions:

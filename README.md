@@ -25,7 +25,7 @@ Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
 
     ./idf.sh flash            # build and flash, add `monitor` to see the logs
     ./client/demo.py -v       # keeps a small dashboard up to date
-    ./client/desk_demo.py -v  # meetings, weather, Slack, Claude and GitHub, mostly with made up data
+    ./client/desk_demo.py -v  # meetings, weather, Claude and GitHub
 
 The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
 `.esp/`, about 4GB. Any other `idf.py` command works through it as well.
@@ -57,7 +57,10 @@ Questions can be answered from the panel. Permissions can be given once or denie
 it's for. Things like "always allow" and commands that don't fit in the terminal need the computer. "Open on computer" shows the session there. Without Herdr or without sessions they are hidden.
 
 "My PRs" are my open pull requests on GitHub, checked every minute with its [command line tool](https://cli.github.com).
-The last pushed ones are first, and the ones without a push in 2 weeks are gray and don't count as needing attention. Run `gh auth login` once. Without it or without open pull requests they are hidden. The ones to review are still made up.
+The last pushed ones are first, and the ones without a push in 2 weeks are gray and don't count as needing attention. Run `gh auth login` once. Without it or without open pull requests they are hidden.
+
+Slack and the pull requests to review only exist with made up data, so for now they are just in the previews. To show
+them anyway remove the lines in `main()` of `client/desk_demo.py` that empty `chats` and `reviews`.
 
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 

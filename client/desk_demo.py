@@ -10,7 +10,8 @@
 
 Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
 a calm animated scene with only what needs attention. Meetings and weather are from macOS, Claude sessions from
-Herdr and my pull requests from GitHub, all of them are hidden if there are none. The rest of the data is made up, see desk_data.py.
+Herdr and my pull requests from GitHub, all of them are hidden if there are none. Slack and pull requests to review
+are made up, so they are only in the previews for now, see desk_data.py.
 """
 
 import argparse
@@ -631,27 +632,39 @@ class Desk:
             self._home_meeting(canvas, (MARGIN, top, SIZE - MARGIN, top + 84), now)
             top += 84 + GAP
 
-        # These take the place of the meeting if there is none
-        width = (SIZE - 2 * MARGIN - GAP) // 2
-        height = (SIZE - MARGIN - GAP - top) // 2
-        boxes = [
-            (x, y, x + width, y + height)
-            for y in (top, top + height + GAP)
-            for x in (MARGIN, MARGIN + width + GAP)
+        # These take the place of the ones that have nothing to show
+        rows = [
+            [
+                *([self._home_slack] if self.data.chats else []),
+                *([self._home_claude] if self.data.sessions else []),
+            ],
+            [
+                *([self._home_pull_requests] if self.data.pull_requests else []),
+                *([self._home_reviews] if self.data.reviews else []),
+            ],
         ]
+        rows = [row for row in rows if row]
+        for i, row in enumerate(rows):
+            height = (SIZE - MARGIN - top - GAP * (len(rows) - 1)) // len(rows)
+            width = (SIZE - 2 * MARGIN - GAP * (len(row) - 1)) // len(row)
+            for j, draw_card in enumerate(row):
+                x, y = MARGIN + j * (width + GAP), top + i * (height + GAP)
+                draw_card(canvas, (x, y, x + width, y + height))
+        return canvas
 
+    def _home_slack(self, canvas: Canvas, box: Box) -> None:
         unread = {kind: sum(chat.unread for chat in self.data.chats if chat.kind == kind) for kind in ChatKind}
-        if not self.data.sessions:
-            boxes[0] = (*boxes[0][:2], *boxes[1][2:])  # Slack gets the entire row
-        self._home_counts(canvas, boxes[0], "Slack", self.slack, [
+        self._home_counts(canvas, box, "Slack", self.slack, [
             (unread[kind], kind.value, CHAT_COLORS[kind]) for kind in ChatKind
         ])
-        if self.data.sessions:
-            self._home_counts(canvas, boxes[1], "Claude", self.claude, [
-                (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
-                for state in SessionState
-            ])
 
+    def _home_claude(self, canvas: Canvas, box: Box) -> None:
+        self._home_counts(canvas, box, "Claude", self.claude, [
+            (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
+            for state in SessionState
+        ])
+
+    def _home_pull_requests(self, canvas: Canvas, box: Box) -> None:
         failed, running = (
             sum(pr.ci == state for pr in self.data.pull_requests) for state in (CiState.FAILED, CiState.RUNNING)
         )
@@ -662,13 +675,7 @@ class Desk:
         # There's only room for a few, so go by what needs my attention the most
         priority = {RED: 0, GREEN: 1, AMBER: 2, BLUE: 3, MUTED: 4, FAINT: 5}
         states = sorted((state for state in states if state[0]), key=lambda state: priority[state[2]])
-        if self.data.pull_requests:
-            self._home_counts(canvas, boxes[2], "My PRs", self.pull_requests, states[:3], len(self.data.pull_requests))
-        else:
-            boxes[3] = (*boxes[2][:2], *boxes[3][2:])
-
-        self._home_reviews(canvas, boxes[3], now)
-        return canvas
+        self._home_counts(canvas, box, "My PRs", self.pull_requests, states[:3], len(self.data.pull_requests))
 
     def _home_meeting(self, canvas: Canvas, box: Box, now: datetime) -> None:
         left, top, right, bottom = box
@@ -708,11 +715,10 @@ class Desk:
             canvas.text(box[0] + 28, y, str(count), 21, color if count else FAINT, BOLD, anchor="ms")
             canvas.text(box[0] + 48, y, label, 19, TEXT if count else FAINT, SEMIBOLD, max_width=box[2] - box[0] - 58)
 
-    def _home_reviews(self, canvas: Canvas, box: Box, now: datetime) -> None:
+    def _home_reviews(self, canvas: Canvas, box: Box) -> None:
+        now = datetime.now()
         reviews = self._sorted_reviews()
         self._home_title(canvas, box, "To review", self.reviews, len(reviews))
-        if not reviews:
-            canvas.text(box[0] + 16, box[1] + 64, "All clear", 20, FAINT, SEMIBOLD)
         for i, (y, review) in enumerate(zip(self._home_rows(box), reviews)):
             canvas.text(box[0] + 16, y, format_age(now - review.requested), 19, AMBER if i == 0 else MUTED, BOLD)
             canvas.text(box[0] + 58, y, review.title, 19, weight=SEMIBOLD, max_width=box[2] - box[0] - 70)
@@ -1141,6 +1147,10 @@ async def main() -> None:
     if args.preview is not None:
         save_previews(desk, args.preview)
         return
+
+    # These aren't connected to anything real yet, so hide them for now. The previews still have them
+    desk.data.chats = []
+    desk.data.reviews = []
 
     updates = [
         asyncio.create_task(update(desk.data))
