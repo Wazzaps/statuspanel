@@ -1167,6 +1167,10 @@ async def main() -> None:
         "--github-org", metavar="NAME", action="append", default=[],
         help="only show pull requests in repositories of this organization or user, can be repeated (default: all)",
     )
+    parser.add_argument(
+        "--exclude-check", metavar="NAME", action="append", default=[],
+        help="ignore the check with this name in the CI status of pull requests, can be repeated",
+    )
     parser.add_argument("--no-open", action="store_true", help="only log the links that would be opened")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every update and click")
     args = parser.parse_args()
@@ -1208,7 +1212,7 @@ async def main() -> None:
         asyncio.create_task(update(desk.data))
         for update in (
             keep_meetings_updated, keep_weather_updated, keep_sessions_updated,
-            partial(keep_pull_requests_updated, orgs=args.github_org),
+            partial(keep_pull_requests_updated, orgs=args.github_org, excluded_checks=args.exclude_check),
         )
     ]
     if not args.locked:
