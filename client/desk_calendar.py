@@ -3,10 +3,9 @@
 import asyncio
 import logging
 import sys
-import unicodedata
 from datetime import datetime, time, timedelta
 
-from desk_data import Meeting, MockData
+from desk_data import Meeting, MockData, clean
 
 if sys.platform == "darwin":
     import EventKit
@@ -97,15 +96,6 @@ def is_meeting(event: "EventKit.EKEvent") -> bool:
         attendee.isCurrentUser() and attendee.participantStatus() == EventKit.EKParticipantStatusDeclined
         for attendee in event.attendees() or []
     )
-
-
-def clean(text: str | None) -> str:
-    """A single line, without emoji and invisible characters that the font doesn't have."""
-    kept = (
-        char for char in text or ""
-        if char != "\ufe0f" and (char < "\u2000" or unicodedata.category(char) not in ("So", "Sk", "Cf"))
-    )
-    return " ".join("".join(kept).split())
 
 
 def to_meeting(event: "EventKit.EKEvent") -> Meeting:

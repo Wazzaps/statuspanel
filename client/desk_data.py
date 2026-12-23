@@ -1,11 +1,13 @@
-"""Everything that the desk demo shows. It's all made up, except for the meetings and weather, see
-desk_calendar.py and desk_weather.py.
+"""Everything that the desk demo shows. It's all made up, except for the meetings, weather and Claude
+sessions, see desk_calendar.py, desk_weather.py and desk_claude.py.
 
 To use real data write another class with the same fields and methods as `MockData`.
 """
 
 import random
 import time
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -52,11 +54,16 @@ class SessionState(Enum):
 class Question:
     text: str
     options: list[str]
+    details: str = ""
+    """What it's about, like the command that Claude wants to run"""
+    multiple: bool = False
+    chosen: list[str] = field(default_factory=list, compare=False)
+    """The options that are checked so far, if there can be multiple"""
 
 
 @dataclass
 class Session:
-    id: int
+    id: str
     title: str
     project: str
     state: SessionState
@@ -66,6 +73,8 @@ class Session:
     answers: list[str] = field(default_factory=list)
     done_at: float | None = None
     url: str = "https://claude.ai/code"
+    on_answer: Callable[["Session", Question, list[str]], None] | None = None
+    """For real sessions, the made up ones continue by themselves"""
 
 
 class CiState(Enum):
@@ -109,6 +118,15 @@ class Review:
     url: str = "https://github.com/pulls/review-requested"
 
 
+def clean(text: str | None) -> str:
+    """A single line, without emoji and invisible characters that the font doesn't have."""
+    kept = (
+        char for char in (text or "").replace("→", "›")
+        if char != "\ufe0f" and (char < "\u2000" or unicodedata.category(char) not in ("So", "Sk", "Cf"))
+    )
+    return " ".join("".join(kept).split())
+
+
 class MockData:
     def __init__(self) -> None:
         now = datetime.now()
@@ -142,19 +160,19 @@ class MockData:
         ]
         waiting, running, idle = SessionState.WAITING, SessionState.RUNNING, SessionState.IDLE
         self.sessions = [
-            Session(1, "Add OTA updates", "statuspanel", waiting, "The update needs a second app partition.", [
+            Session("1", "Add OTA updates", "statuspanel", waiting, "The update needs a second app partition.", [
                 Question(
                     "The partition table has to change to fit two apps. How should I split the flash?",
                     ["Two 4MB apps", "Two 2MB apps, rest for data", "Keep a single app"],
                 ),
                 Question("Should a failed update roll back by itself?", ["Yes, after one failed boot", "No, ask first"]),
             ]),
-            Session(2, "Fix flaky login test", "webapp", waiting, "Found the race, the test doesn't wait.", [
+            Session("2", "Fix flaky login test", "webapp", waiting, "Found the race, the test doesn't wait.", [
                 Question("The fix touches the shared test helper. Is it fine to change it?", ["Yes", "No, only this test"]),
             ]),
-            Session(3, "Migrate to Postgres 18", "backend", running, "Running the integration tests, 212 of 340 passed."),
-            Session(4, "Speed up CI", "webapp", running, "Comparing cache hit rates of the last 50 builds."),
-            Session(5, "Write release notes", "webapp", idle, "Done, the notes for 2.8 are in CHANGELOG.md."),
+            Session("3", "Migrate to Postgres 18", "backend", running, "Running the integration tests, 212 of 340 passed."),
+            Session("4", "Speed up CI", "webapp", running, "Comparing cache hit rates of the last 50 builds."),
+            Session("5", "Write release notes", "webapp", idle, "Done, the notes for 2.8 are in CHANGELOG.md."),
         ]
         self.pull_requests = [
             PullRequest("Retry uploads with backoff", "backend", 1482, CiState.SUCCESS, PrState.MERGE_QUEUE_FAILED),
@@ -188,10 +206,15 @@ class MockData:
                     session.state = SessionState.IDLE
                     session.message = "Done, ready for you to take a look."
 
-    def answer(self, session: Session, option: str) -> None:
-        """Answer the current question of a session."""
+    def answer(self, session: Session, question: Question, answers: list[str]) -> None:
+        """Answer the current question of a session. Does nothing if it's not `question` anymore."""
+        if not session.questions or session.questions[0] != question:
+            return
         session.questions.pop(0)
-        session.answers.append(option)
+        if session.on_answer is not None:
+            session.on_answer(session, question, answers)
+            return
+        session.answers += answers
         session.state = SessionState.RUNNING
-        session.message = f"Continuing with: {option}"
+        session.message = f"Continuing with: {', '.join(answers)}"
         session.done_at = time.monotonic() + 6

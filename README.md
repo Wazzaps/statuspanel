@@ -52,6 +52,10 @@ The weather is also the one of macOS, at the current location. Only the Shortcut
 the weather is hidden. macOS shows an icon in the menu bar whenever it runs, turn off Shortcuts in
 System Settings > Menu Bar > Live Activities to hide it.
 
+The Claude sessions are the ones that run in [Herdr](https://herdr.dev), and change as soon as it knows about it.
+Questions can be answered from the panel. Permissions can be given once or denied there, after showing all of what
+it's for. Things like "always allow" and commands that don't fit in the terminal need the computer. "Open on computer" shows the session there. Without Herdr or without sessions they are hidden.
+
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.

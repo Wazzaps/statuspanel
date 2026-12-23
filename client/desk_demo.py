@@ -9,8 +9,8 @@
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
 
 Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
-a calm animated scene with only what needs attention. Meetings and weather are from macOS, and hidden if there are
-none. The rest of the data is made up, see desk_data.py.
+a calm animated scene with only what needs attention. Meetings and weather are from macOS and Claude sessions are
+from Herdr, all of them are hidden if there are none. The rest of the data is made up, see desk_data.py.
 """
 
 import argparse
@@ -19,7 +19,7 @@ import logging
 import time
 import webbrowser
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from functools import cache
 from itertools import groupby
@@ -32,8 +32,9 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 import art
 from desk_calendar import keep_meetings_updated
+from desk_claude import URL_PREFIX, keep_sessions_updated, open_terminal
 from desk_data import (
-    Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
+    Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Question, Review, Session, SessionState,
 )
 from desk_weather import keep_weather_updated, set_up as set_up_weather
 from statuspanel import (
@@ -72,6 +73,7 @@ GAP = 10
 HEADER_HEIGHT = 76
 KEEPALIVE_INTERVAL = 10
 TOAST_TIME = 2.5
+MIN_QUESTION_TIME = 0.8  # Before it can be answered, so a click for the previous page doesn't do it
 
 MIN_SWIPE = SIZE / 6
 
@@ -233,10 +235,35 @@ def line_height(size: int) -> int:
     return round(size * 1.3)
 
 
+def split_long_words(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> Iterator[str]:
+    """Words, with the ones that don't fit on a line (like paths) in pieces."""
+    for word in text.split():
+        while font.getlength(word) > max_width:
+            length = next(i for i in range(len(word) - 1, 0, -1) if i == 1 or font.getlength(word[:i]) <= max_width)
+            yield word[:length]
+            word = word[length:]
+        yield word
+
+
+@cache
+def wrap_code(text: str, size: int, max_width: int, weight: int) -> list[str]:
+    """Keeps all of the spaces and line breaks."""
+    font = get_font(size, weight)
+    lines = []
+    for line in text.split("\n"):
+        start = 0
+        for end in range(1, len(line) + 1):
+            if end - start > 1 and font.getlength(line[start:end]) > max_width:
+                lines.append(line[start : end - 1])
+                start = end - 1
+        lines.append(line[start:])
+    return lines
+
+
 def wrap(text: str, size: int, max_width: int, weight: int) -> list[str]:
     font = get_font(size, weight)
     lines = [""]
-    for word in text.split():
+    for word in split_long_words(text, font, max_width):
         longer = f"{lines[-1]} {word}".strip()
         if lines[-1] and font.getlength(longer) > max_width:
             lines.append(word)
@@ -402,12 +429,15 @@ class Desk:
         self.page = self.home
         self.view = 0
         self._page_wipe = Wipe.LEFT  # How the current page was opened
+        self._question: Question | None = None  # The one on the current page
+        self._question_since = 0.0
         self.header_height = 0
         self._toast = ""
         self._toast_until = 0.0
 
     def go(self, page: Callable[[], Canvas], wipe: Wipe = Wipe.LEFT) -> None:
         self.page = page
+        self._question = None
         self._page_wipe = wipe
         self.view = (self.view + 1) % IDLE_VIEW  # Makes the panel scroll back to the top
 
@@ -600,13 +630,16 @@ class Desk:
         ]
 
         unread = {kind: sum(chat.unread for chat in self.data.chats if chat.kind == kind) for kind in ChatKind}
+        if not self.data.sessions:
+            boxes[0] = (*boxes[0][:2], *boxes[1][2:])  # Slack gets the entire row
         self._home_counts(canvas, boxes[0], "Slack", self.slack, [
             (unread[kind], kind.value, CHAT_COLORS[kind]) for kind in ChatKind
         ])
-        self._home_counts(canvas, boxes[1], "Claude", self.claude, [
-            (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
-            for state in SessionState
-        ])
+        if self.data.sessions:
+            self._home_counts(canvas, boxes[1], "Claude", self.claude, [
+                (sum(session.state == state for session in self.data.sessions), state.value, SESSION_COLORS[state])
+                for state in SessionState
+            ])
 
         failed, running = (
             sum(pr.ci == state for pr in self.data.pull_requests) for state in (CiState.FAILED, CiState.RUNNING)
@@ -760,7 +793,8 @@ class Desk:
             canvas.card(box)
             canvas.on_click(box, lambda session=session: self.go(lambda: self.session(session)))
             canvas.text(left + 16, top + 34, session.title, 23, weight=BOLD, max_width=right - left - 32)
-            preview = session.questions[0].text if session.state == SessionState.WAITING else session.message
+            waiting = session.state == SessionState.WAITING
+            preview = session.questions[0].text if waiting and session.questions else session.message
             canvas.text(left + 16, top + 60, preview, 19, MUTED, max_width=right - left - 32)
             end = canvas.pill(left + 16, top + 83, session.state.value, SESSION_COLORS[session.state])
             canvas.text(end + 12, top + 83, session.project, 18, FAINT, SEMIBOLD, anchor="lm")
@@ -769,16 +803,41 @@ class Desk:
     def session(self, session: Session) -> Canvas:
         width = SIZE - 2 * MARGIN - 8
         option_size, option_padding = 22, 17
-        question = session.questions[0] if session.state == SessionState.WAITING else None
+        details_size, details_padding = 17, 14
+        waiting = session.state == SessionState.WAITING
+        question = session.questions[0] if waiting and session.questions else None
+        if question is not None and question != self._question:
+            if self._question is not None:
+                self.view = (self.view + 1) % IDLE_VIEW  # Start reading from the top
+            self._question = question
+            self._question_since = time.monotonic()
+
+        def answer(answers: list[str]) -> None:
+            if time.monotonic() - self._question_since >= MIN_QUESTION_TIME:
+                self.data.answer(session, question, answers)
+
+        def toggle(option: str) -> None:
+            if option in question.chosen:
+                question.chosen.remove(option)
+            else:
+                question.chosen.append(option)
 
         # The height isn't known before wrapping the text, so do that first
         message = wrap(session.message, 20, width, REGULAR)
         height = 40 + len(message) * line_height(20) + 14
         options: list[tuple[str, int]] = []
+        details: list[str] = []
+        option_left = MARGIN + 18
         if question is not None:
+            if question.details:
+                details = wrap_code(question.details, details_size, width - 24, REGULAR)
+                height += len(details) * line_height(details_size) + 2 * details_padding + 16
+            if question.multiple:
+                option_left += 38  # After the checkbox
+                height += 58 + GAP
             height += len(wrap(question.text, 25, width, BOLD)) * line_height(25) + 16
             for option in question.options:
-                lines = len(wrap(option, option_size, width - 36, SEMIBOLD))
+                lines = len(wrap(option, option_size, SIZE - MARGIN - 18 - option_left, SEMIBOLD))
                 options.append((option, lines * line_height(option_size) + 2 * option_padding))
                 height += options[-1][1] + GAP
         height += 58
@@ -790,19 +849,55 @@ class Desk:
         y = canvas.paragraph(x, y + 40, session.message, 20, width, MUTED) + 14
 
         if question is not None:
+            if details:
+                bottom = y + len(details) * line_height(details_size) + 2 * details_padding
+                canvas.card((MARGIN, y, SIZE - MARGIN, bottom))
+                for i, line in enumerate(details):
+                    baseline = y + details_padding + i * line_height(details_size) + details_size
+                    canvas.text(MARGIN + 16, baseline, line, details_size)
+                y = bottom + 16
             y = canvas.paragraph(x, y, question.text, 25, width, weight=BOLD) + 16
             for option, option_height in options:
                 box = (MARGIN, y, SIZE - MARGIN, y + option_height)
                 canvas.card(box, RAISED)
-                canvas.on_click(box, lambda option=option: self.data.answer(session, option))
-                canvas.paragraph(MARGIN + 18, y + option_padding, option, option_size, width - 36, weight=SEMIBOLD)
+                if question.multiple:
+                    canvas.on_click(box, lambda option=option: toggle(option))
+                    self._checkbox(canvas, MARGIN + 18, y + option_height // 2, option in question.chosen)
+                else:
+                    canvas.on_click(box, lambda option=option: answer([option]))
+                canvas.paragraph(
+                    option_left, y + option_padding, option, option_size, SIZE - MARGIN - 18 - option_left,
+                    weight=SEMIBOLD,
+                )
                 y += option_height + GAP
+            if question.multiple:
+                box = (MARGIN, y, SIZE - MARGIN, y + 58)
+                canvas.card(box, AMBER if question.chosen else CARD)
+                color = BACKGROUND if question.chosen else FAINT
+                canvas.text(SIZE // 2, y + 29, "Done", option_size, color, BOLD, anchor="mm")
+                if question.chosen:
+                    canvas.on_click(box, lambda: answer([o for o in question.options if o in question.chosen]))
+                y += 58 + GAP
 
         box = (MARGIN, y, SIZE - MARGIN, y + 58)
         canvas.on_click(box, lambda: self.open_on_pc(session.url))
-        label = "Something else, reply on computer" if question is not None else "Open on computer"
+        label = "Open on computer"
+        if waiting:
+            label = "Something else, reply on computer" if question is not None else "Reply on computer"
         canvas.text(SIZE // 2, y + 29, label, 20, AMBER, BOLD, anchor="mm")
         return canvas
+
+    def _checkbox(self, canvas: Canvas, x: int, middle: int, checked: bool) -> None:
+        """24 pixels wide."""
+        box = (x, middle - 12, x + 24, middle + 12)
+        canvas.card(box, AMBER if checked else FAINT, 7)
+        if checked:
+            points = [(6, 12.5), (10.5, 17), (18, 8)]
+            canvas.shape(x, middle - 12, 24, 24, BACKGROUND, lambda draw, scale: draw.line(
+                [(a * scale, b * scale) for a, b in points], 255, round(3 * scale), joint="curve"
+            ))
+        else:
+            canvas.card((x + 2, middle - 10, x + 22, middle + 10), RAISED, 5)
 
     def pull_requests(self) -> Canvas:
         def urgency(pr: PullRequest) -> int:
@@ -1011,9 +1106,17 @@ async def main() -> None:
         set_up_weather()
         return
 
+    opening: set[asyncio.Task] = set()
+
     def open_url(url: str) -> None:
         log.info("opening %s", url)
-        if not args.no_open:
+        if args.no_open:
+            return
+        if url.startswith(URL_PREFIX):
+            task = asyncio.create_task(open_terminal(url))
+            opening.add(task)  # Otherwise it may be garbage collected
+            task.add_done_callback(opening.discard)
+        else:
             asyncio.get_running_loop().run_in_executor(None, webbrowser.open, url)
 
     idle_after = args.idle_after
@@ -1025,7 +1128,10 @@ async def main() -> None:
         save_previews(desk, args.preview)
         return
 
-    updates = [asyncio.create_task(update(desk.data)) for update in (keep_meetings_updated, keep_weather_updated)]
+    updates = [
+        asyncio.create_task(update(desk.data))
+        for update in (keep_meetings_updated, keep_weather_updated, keep_sessions_updated)
+    ]
     try:
         while True:
             try:
