@@ -1,4 +1,5 @@
-"""Everything that the desk demo shows. It's all made up, except for the meetings, see desk_calendar.py.
+"""Everything that the desk demo shows. It's all made up, except for the meetings and weather, see
+desk_calendar.py and desk_weather.py.
 
 To use real data write another class with the same fields and methods as `MockData`.
 """
@@ -21,9 +22,9 @@ class Meeting:
 @dataclass
 class Weather:
     temperature: int
-    condition: str  # sun, cloud or rain
-    rain: str
-    wind_kmh: int
+    condition: str  # sun, moon, cloud or rain
+    summary: str
+    wind: str
 
 
 class ChatKind(Enum):
@@ -128,7 +129,7 @@ class MockData:
             meeting(270, 60, "Architecture forum", "Main hall"),
             meeting(330, 30, "Retro", "Olive"),
         ]
-        self.weather = Weather(temperature=14, condition="rain", rain="Rain until 16:00", wind_kmh=18)
+        self.weather: Weather | None = Weather(14, "rain", "Rain until 16:00", "18 km/h")
         self.chats = [
             Chat(ChatKind.VIP, "Maya Levin", 2, "Can you look at the budget before our 1:1?"),
             Chat(ChatKind.VIP, "Tom Baker", 1, "Great demo yesterday! One question about the timeline"),

@@ -9,8 +9,8 @@
 """A desk companion for the status panel: clock, meetings, weather, Slack, Claude sessions and GitHub.
 
 Click a card to see more. Lists are scrolled by the panel itself. When nobody touches it for a while, it shows
-a calm animated scene with only what needs attention. Meetings are from the calendar of macOS, and hidden if there
-are none today. The rest of the data is made up, see desk_data.py.
+a calm animated scene with only what needs attention. Meetings and weather are from macOS, and hidden if there are
+none. The rest of the data is made up, see desk_data.py.
 """
 
 import argparse
@@ -35,6 +35,7 @@ from desk_calendar import keep_meetings_updated
 from desk_data import (
     Chat, ChatKind, CiState, Meeting, MockData, PrState, PullRequest, Review, Session, SessionState,
 )
+from desk_weather import keep_weather_updated, set_up as set_up_weather
 from statuspanel import (
     Blur, Click, Drag, EncodedImage, IndexedImage, Overlay, Panel, PanelError, Pull, Transition, Wipe,
     encode_image,
@@ -263,6 +264,13 @@ def draw_weather_icon(canvas: Canvas, x: int, y: int, condition: str) -> None:
     if condition == "sun":
         canvas.shape(x, y, 64, 56, AMBER, lambda draw, scale: circle(draw, scale, 32, 28, 19))
         return
+    if condition == "moon":
+        def moon(draw: ImageDraw.ImageDraw, scale: int) -> None:
+            circle(draw, scale, 32, 28, 19)
+            draw.ellipse([v * scale for v in (31, 3, 63, 35)], 0)
+
+        canvas.shape(x, y, 64, 56, TEXT, moon)
+        return
     canvas.shape(x, y, 64, 56, TEXT if condition == "cloud" else MUTED, cloud)
     if condition == "rain":
         canvas.shape(x, y, 64, 56, BLUE, drops)
@@ -477,9 +485,10 @@ class Desk:
         baseline = SIZE - STATUSLINE_HEIGHT - 20
         weather = self.data.weather
         draw.text((MARGIN, baseline), now.strftime("%H:%M"), 255, get_font(68, SEMIBOLD), anchor="ls")
-        right = SIZE - MARGIN
-        draw.text((right, baseline - 25), f"{weather.temperature}°", 255, get_font(30, BOLD), anchor="rs")
-        draw.text((right, baseline), weather.rain, 255, get_font(20, BOLD), anchor="rs")
+        if weather is not None:
+            right = SIZE - MARGIN
+            draw.text((right, baseline - 25), f"{weather.temperature}°", 255, get_font(30, BOLD), anchor="rs")
+            draw.text((right, baseline), weather.summary, 255, get_font(20, BOLD), anchor="rs")
 
         names = list(art.SCENES)
         current = names.index(self.scene or art.scene_name_at(now))
@@ -566,12 +575,15 @@ class Desk:
         canvas = Canvas()
         now = datetime.now()
 
-        canvas.text(MARGIN, 92, now.strftime("%H:%M"), 104, weight=SEMIBOLD)
         weather = self.data.weather
-        draw_weather_icon(canvas, 318, 14, weather.condition)
-        canvas.text(SIZE - MARGIN, 60, f"{weather.temperature}°", 46, weight=SEMIBOLD, anchor="rs")
-        canvas.text(SIZE - MARGIN, 87, weather.rain, 18, MUTED, SEMIBOLD, anchor="rs")
-        canvas.text(SIZE - MARGIN, 109, f"Wind {weather.wind_kmh} km/h", 18, MUTED, SEMIBOLD, anchor="rs")
+        if weather is None:
+            canvas.text(SIZE // 2, 92, now.strftime("%H:%M"), 104, weight=SEMIBOLD, anchor="ms")
+        else:
+            canvas.text(MARGIN, 92, now.strftime("%H:%M"), 104, weight=SEMIBOLD)
+            draw_weather_icon(canvas, 318, 14, weather.condition)
+            canvas.text(SIZE - MARGIN, 60, f"{weather.temperature}°", 46, weight=SEMIBOLD, anchor="rs")
+            canvas.text(SIZE - MARGIN, 87, weather.summary, 18, MUTED, SEMIBOLD, anchor="rs", max_width=164)
+            canvas.text(SIZE - MARGIN, 109, f"Wind {weather.wind}", 18, MUTED, SEMIBOLD, anchor="rs", max_width=164)
 
         top = 124
         if self.data.meetings:
@@ -972,7 +984,10 @@ def save_previews(desk: Desk, directory: Path) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
-    parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel, with made up meetings")
+    parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel, with made up data")
+    parser.add_argument(
+        "--setup-weather", action="store_true", help="add the shortcut that gets the weather on macOS, and exit"
+    )
     parser.add_argument(
         "--idle-after", metavar="SECONDS", type=float,
         help=f"show the minimal view when not touched for this long (default: {IDLE_AFTER}, or {LOCKED_IDLE_AFTER} with --locked)",
@@ -992,6 +1007,10 @@ async def main() -> None:
     logging.basicConfig(format="%(asctime)s %(message)s", level=logging.INFO)
     log.setLevel(logging.DEBUG if args.verbose else logging.INFO)
 
+    if args.setup_weather:
+        set_up_weather()
+        return
+
     def open_url(url: str) -> None:
         log.info("opening %s", url)
         if not args.no_open:
@@ -1006,7 +1025,7 @@ async def main() -> None:
         save_previews(desk, args.preview)
         return
 
-    calendar = asyncio.create_task(keep_meetings_updated(desk.data))
+    updates = [asyncio.create_task(update(desk.data)) for update in (keep_meetings_updated, keep_weather_updated)]
     try:
         while True:
             try:
@@ -1018,7 +1037,8 @@ async def main() -> None:
                 log.warning("%s, trying again", e or type(e).__name__)
                 await asyncio.sleep(1)
     finally:
-        await cancel(calendar)
+        for task in updates:
+            await cancel(task)
 
 
 if __name__ == "__main__":

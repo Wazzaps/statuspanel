@@ -47,6 +47,11 @@ only a lock screen and the art. The statusline is still there, but does nothing.
 The meetings are real on macOS, from the Calendar app. It asks for permission the first time, in the name of
 your terminal. Without it, on a day without meetings and on other systems the meetings are hidden.
 
+The weather is also the one of macOS, at the current location. Only the Shortcuts app can get it, so run
+`./client/desk_demo.py --setup-weather` once and click "Add Shortcut". Without it and on other systems
+the weather is hidden. macOS shows an icon in the menu bar whenever it runs, turn off Shortcuts in
+System Settings > Menu Bar > Live Activities to hide it.
+
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
