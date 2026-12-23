@@ -1,4 +1,4 @@
-"""Calm, nature inspired scenes that are animated only by moving the colors in their palette.
+"""Calm scenes, mostly inspired by nature, that are animated only by moving the colors in their palette.
 
 A pixel that's part of an animation has a phase, which is where in the palette cycle it starts. When the phase
 grows along a line of pixels, whatever is bright in the cycle seems to move along that line. So rain is just
@@ -8,6 +8,7 @@ vertical lines with a growing phase, and a cycle that's mostly the color of the 
 from collections.abc import Callable
 from datetime import datetime
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
@@ -15,6 +16,7 @@ from PIL import Image, ImageColor, ImageDraw
 from statuspanel import IndexedImage, PaletteCycle
 
 SIZE = 480
+PICTURES = Path(__file__).parent / "scenes"
 MAX_COLORS = 76
 """Low enough to leave space for more copies of the colors, see `IdlePage` in desk_demo.py"""
 
@@ -104,6 +106,17 @@ class Scene:
         edge = wave(seed, 420) * 7
         start = self.add_colors([blend(rgb(top), rgb(bottom), i / (bands - 1)) for i in range(bands)])
         self.pixels[:] = start + np.clip((Y + edge) * bands // height, 0, bands - 1).astype(np.uint8)
+
+    def picture(self, name: str) -> None:
+        """Start from a picture that already has few colors. The last ones are only used by the parts that move."""
+        with Image.open(PICTURES / f"{name}.png") as image:
+            pixels = np.array(image)
+            palette = np.array(image.getpalette(), dtype=float).reshape(-1, 3)
+        self.pixels[:] = pixels + self.add_colors(list(palette[: pixels.max() + 1]))
+
+    def common(self, mask: np.ndarray, count: int) -> np.ndarray:
+        """The part of the mask that's over its most common colors, since every one of them needs its own cycle."""
+        return mask & np.isin(self.pixels, np.argsort(-np.bincount(self.pixels[mask]))[:count])
 
     def animate(self, mask: np.ndarray, phase: np.ndarray, weights: np.ndarray, color: str, period: float) -> None:
         """Blend a color over the pixels in the mask, by the weight at their phase plus the time.
@@ -1056,12 +1069,404 @@ def supernova() -> IndexedImage:
     return scene.finish()
 
 
+def hacker() -> IndexedImage:
+    """Somebody who's busy at night, in front of too many screens."""
+    scene = Scene()
+    middle = 240
+
+    # The wall is lit by the screens
+    glow = np.hypot((X - middle) * 0.62, (Y - 168) * 1.05) + noise(301, 90, 90) * 9
+    scene.fill(Y >= 0, "#0c1419")
+    for radius, color in ((205, "#0f1c20"), (165, "#13272a"), (128, "#193534")):
+        scene.fill(glow < radius, color)
+
+    def shapes(*polygons: list[tuple[float, float]]) -> np.ndarray:
+        return paint(lambda draw: [draw.polygon(points, 1) for points in polygons])
+
+    def box(left: float, top: float, right: float, bottom: float) -> np.ndarray:
+        return (X >= left) & (X < right) & (Y >= top) & (Y < bottom)
+
+    # A shelf with machines that blink, and their cables
+    machines = [(34, 22, 116, 50), (122, 32, 176, 50), (300, 14, 372, 50), (380, 28, 446, 50)]
+    cables = np.zeros((SIZE, SIZE), dtype=bool)
+    for start, end, sag in ((60, 150, 26), (150, 318, 20), (330, 420, 30), (96, 40, 44), (410, 462, 48)):
+        across = np.clip((X - min(start, end)) / abs(end - start), 0, 1)
+        line = 52 + sag * 4 * across * (1 - across)
+        cables |= (np.abs(Y - line) < 1.3) & (across > 0) & (across < 1)
+    scene.fill(cables | box(18, 50, 462, 56), "#0a1013")
+    antennas = shapes([(130, 32), (124, 8), (127, 8), (134, 32)], [(164, 32), (171, 8), (174, 8), (168, 32)])
+    scene.fill(antennas | np.any([box(*machine) for machine in machines], axis=0), "#1c2b30")
+    random = np.random.default_rng(302)
+    vents, lights = np.zeros((SIZE, SIZE), dtype=bool), np.zeros((SIZE, SIZE), dtype=bool)
+    amber = np.zeros((SIZE, SIZE), dtype=bool)
+    phase = np.zeros((SIZE, SIZE))
+    for left, top, right, bottom in machines:
+        for y in range(top + 5, bottom - 3, 9):
+            vents |= box(left + 5, y, left + (right - left) * 0.42, y + 2)
+            for x in range(int(left + (right - left) * 0.55), right - 5, 7):
+                light = box(x, y, x + 3, y + 3)
+                (amber if random.random() < 0.25 else lights)[light] = True
+                phase[light] = random.integers(0, 6)
+    scene.fill(vents, "#0f191d")
+    scene.animate(lights, phase, np.array([0.25, 0.9, 0.4, 1, 0.3, 0.6]), "#5fc796", 5)
+    scene.animate(amber, phase, np.array([0.3, 0.35, 0.9, 0.4, 0.3, 0.8]), "#d9a253", 7)
+
+    # Three screens on a desk
+    center = box(134, 84, 346, 226)
+    left_screen = shapes([(14, 104), (118, 92), (118, 220), (14, 230)])
+    right_screen = shapes([(362, 92), (466, 104), (466, 230), (362, 220)])
+    stands = box(226, 226, 254, 270) | box(60, 220, 74, 270) | box(406, 220, 420, 270)
+    frames = box(127, 77, 353, 234) | shapes(
+        [(8, 98), (124, 85), (124, 227), (8, 237)], [(356, 85), (472, 98), (472, 237), (356, 227)]
+    )
+    scene.fill(stands, "#10191c")
+    scene.fill(frames, "#080d10")
+    scene.fill(center | left_screen | right_screen, "#0e2422")
+
+    # Symbols that rain down the middle one. They are made up, from a few strokes on a small grid
+    random = np.random.default_rng(303)
+    symbols = np.zeros((SIZE, SIZE), dtype=bool)
+    phase = np.zeros((SIZE, SIZE))
+    count = 16
+    for x in range(139, 340, 9):
+        start, skipped = random.integers(0, count), random.random() < 0.12
+        for i, y in enumerate(range(88, 218, 10)):
+            if skipped or random.random() < 0.06:
+                continue
+            strokes = np.zeros((7, 6), dtype=bool)
+            for _ in range(3):
+                if random.random() < 0.5:
+                    strokes[random.choice((0, 3, 6)), : random.integers(3, 7)] = True
+                else:
+                    strokes[random.choice((0, 3)) :, random.choice((0, 2, 4))] = True
+            symbols[y : y + 7, x : x + 6] = strokes
+            phase[y : y + 7, x : x + 6] = start + i
+    # A bright one in front, with a tail that fades
+    tail = 0.1 + 0.68 * np.clip((np.arange(count) - 3) / (count - 4), 0, 1) ** 1.7
+    tail[-1] = 1
+    scene.animate(symbols & center, phase, tail, "#a4efbd", 6)
+
+    # Code on the left one, with a highlight that goes over it
+    random = np.random.default_rng(304)
+    code, comments = np.zeros((SIZE, SIZE), dtype=bool), np.zeros((SIZE, SIZE), dtype=bool)
+    slope = np.round((66 - X) * 0.1).astype(int)
+    indent = 0
+    for y in range(108, 222, 8):
+        indent = int(np.clip(indent + random.integers(-1, 2), 0, 3))
+        x = 22 + indent * 9
+        for _ in range(random.integers(1, 5)):
+            length = int(random.integers(6, 25))
+            if x + length > 111:
+                break
+            word = (X >= x) & (X < x + length) & (Y - slope >= y) & (Y - slope < y + 3)
+            if random.random() < 0.28:
+                comments |= word
+            else:
+                code |= word
+            x += length + 4
+    scene.fill(comments & left_screen, "#b28a4e")
+    scene.animate(code & left_screen, (Y - slope - 108) // 8, 0.4 + pulse(8, 3) * 0.4, "#7fd6b0", 8)
+
+    # A globe on the right one, with signals that spread from a place on it
+    dx, dy = (X - 414) / 40, (Y - 162) / 42
+    distance = np.hypot(dx, dy)
+    ball = distance < 1
+    width = np.sqrt(np.clip(1 - dy**2, 0.001, 1))
+    longitude = np.arcsin(np.clip(dx / width, -1, 1))
+    grid = np.zeros((SIZE, SIZE), dtype=bool)
+    for step in np.linspace(-1.05, 1.05, 5):
+        grid |= np.abs(dx - np.sin(step) * width) < 0.02
+        grid |= np.abs(dy - np.sin(step)) < 0.018
+    scene.fill(ball, "#143531")
+    land = ball & (noise(309, 34, 30) + np.cos(longitude * 2) * 0.1 > 0.2)
+    scene.fill(land, "#27614f")
+    scene.fill((ball & grid) | (np.abs(distance - 1) < 0.028), "#3b8a6e")
+    signal = np.hypot(X - 402, (Y - 148) * 1.1)
+    scene.fill(signal < 3, "#e0705c")
+    rings = ball & (signal >= 3) & (signal < 38) & (signal % 9.5 < 1.8)
+    common = np.argsort(-np.bincount(scene.pixels[rings], minlength=64))[:2]
+    scene.animate(rings & np.isin(scene.pixels, common), signal / 9.5 * 2, pulse(6, 2) * 0.75, "#e0705c", 5)
+
+    # The desk
+    scene.fill(Y > 266, "#1a302f")
+    scene.fill((Y > 266) & (np.hypot((X - middle) / 2.7, (Y - 266) * 1.8) < 62), "#25473f")
+    scene.fill((Y > 306), "#0c1518")
+    scene.fill((Y > 306) & (Y < 310), "#305a4d")
+
+    # A mug and some cans, for later
+    mug = box(92, 256, 114, 284) | ((np.hypot(X - 90, Y - 269) < 9) & (np.hypot(X - 90, Y - 269) > 5))
+    cans = box(376, 250, 391, 286) | box(396, 254, 411, 290) | shapes([(420, 292), (420, 278), (450, 278), (450, 292)])
+    scene.fill(mug | cans, "#0f1b1e")
+    scene.fill(box(111, 256, 114, 284) | box(376, 250, 379, 286) | box(396, 254, 399, 290) | box(420, 278, 450, 281), "#4f9a7c")
+    scene.fill(box(379, 262, 391, 272) | box(399, 266, 411, 276), "#8a4a46")
+
+    # A hood and shoulders, with light from the screens around the edge
+    def person(draw: ImageDraw.ImageDraw) -> None:
+        left = [
+            (3, 160), (-9, 163), (-22, 172), (-33, 187), (-40, 206), (-42, 224), (-40, 240), (-47, 252), (-70, 262),
+            (-91, 274), (-105, 292), (-114, 320), (-120, 356), (-122, 480),
+        ]
+        right = [
+            (12, 164), (24, 174), (35, 190), (41, 208), (43, 226), (41, 241), (49, 253), (73, 263),
+            (93, 276), (106, 294), (115, 322), (121, 358), (123, 480),
+        ]
+        draw.polygon([(middle + x, y) for x, y in left[::-1] + right], 1)
+
+    body = paint(person)
+    inside = body.copy()
+    for shift, axis in ((3, 0), (3, 1), (-3, 1)):
+        inside &= np.roll(body, shift, axis=axis)
+    scene.fill(body, "#4fa17e")
+    scene.fill((body & (Y > 300)) | inside, "#14201f")
+
+    # Folds of the cloth, thicker in the middle
+    def folds(draw: ImageDraw.ImageDraw) -> None:
+        for points in (
+            [(-39, 238), (-24, 254), (0, 260), (25, 254), (40, 239), (26, 260), (0, 268), (-26, 260)],
+            [(-28, 266), (0, 277), (30, 266), (0, 283)],
+            [(-20, 180), (-29, 202), (-28, 230), (-24, 204)], [(24, 184), (32, 206), (30, 234), (27, 207)],
+            [(4, 168), (8, 190), (4, 216), (3, 190)],
+            [(-84, 288), (-92, 318), (-94, 364), (-88, 320)], [(86, 290), (94, 320), (96, 366), (90, 322)],
+            [(-54, 270), (-70, 288), (-74, 304), (-64, 286)], [(56, 271), (72, 289), (76, 305), (66, 287)],
+        ):
+            draw.polygon([(middle + x, y) for x, y in points], 1)
+
+    scene.fill(inside & paint(folds), "#233b36")
+
+    # The chair
+    chair = paint(lambda draw: draw.rounded_rectangle((middle - 66, 318, middle + 66, 520), 24, 1))
+    scene.fill(chair, "#0a1114")
+    scene.fill(chair & ~np.roll(chair, 3, axis=0), "#2c5147")
+    return scene.finish()
+
+
+def neon() -> IndexedImage:
+    """A city in the rain, that stands on a circuit board."""
+    scene = Scene()
+    horizon = 272
+    scene.sky("#141329", "#6d3c68", 5, horizon, seed=31)
+
+    def towers(seed: int, base: float, height: float, width: tuple[int, int], valley: float) -> list[tuple[int, int, int]]:
+        """Buildings next to each other as left, right and top. They are lower in the middle."""
+        random = np.random.default_rng(seed)
+        result, x = [], -8
+        while x < SIZE:
+            end = x + int(random.integers(*width))
+            aside = abs((x + end) / 2 - 240) / 240
+            top = base - height * random.uniform(0.45, 1) * (1 - valley + valley * aside)
+            result.append((x, end, int(top)))
+            x = end + int(random.integers(0, 4))
+        return result
+
+    def skyline(seed: int, buildings: list[tuple[int, int, int]]) -> np.ndarray:
+        random = np.random.default_rng(seed)
+
+        def draw_towers(draw: ImageDraw.ImageDraw) -> None:
+            for left, right, top in buildings:
+                draw.rectangle((left, top, right, horizon), 1)
+                width, kind = right - left, random.random()
+                if kind < 0.35:  # Steps
+                    draw.rectangle((left + width * 0.2, top - 9, right - width * 0.2, top), 1)
+                    draw.rectangle((left + width * 0.38, top - 18, right - width * 0.38, top), 1)
+                elif kind < 0.6:  # A slanted roof
+                    draw.polygon([(left, top), (right, top), (right, top - width * 0.45)], 1)
+                if random.random() < 0.5:
+                    x = left + width * random.uniform(0.35, 0.65)
+                    draw.line((x, top, x, top - random.uniform(16, 38)), 1, 2)
+
+        return paint(draw_towers)
+
+    def windows(seed: int, buildings: list[tuple[int, int, int]], lit: float, size: tuple[int, int]) -> np.ndarray:
+        random = np.random.default_rng(seed)
+        mask = np.zeros((SIZE, SIZE), dtype=bool)
+        width, height = size
+        for left, right, top in buildings:
+            for y in range(top + 7, horizon - 6, height * 2 + 2):
+                for x in range(max(left + 5, 0), right - width - 3, width * 2 + 1):
+                    if random.random() < lit:
+                        mask[y : y + height, x : x + width] = True
+        return mask
+
+    far, mid = towers(311, horizon, 176, (18, 34), 0.15), towers(315, horizon, 196, (28, 50), 0.6)
+    scene.fill(skyline(312, far), "#4a3157")
+    scene.fill(windows(313, far, 0.2, (2, 2)), "#7d5273")
+    scene.fill(skyline(316, mid), "#2c2342")
+    scene.fill(windows(317, mid, 0.24, (3, 2)), "#8d6a7c")
+
+    # Rain, only where it's in front of the sky and the far buildings
+    random = np.random.default_rng(320)
+    lines = np.zeros(SIZE * 2, dtype=bool)
+    lines[random.choice(SIZE * 2, 120, replace=False)] = True
+    offset = random.uniform(0, 6, SIZE * 2)
+    column = X + Y // 7
+    wet = lines[column] & (Y < horizon)
+    common = np.argsort(-np.bincount(scene.pixels[wet], minlength=64))[:3]
+    scene.animate(wet & np.isin(scene.pixels, common), Y / 17 + offset[column], pulse(6, 1.9) * 0.26, "#b9a9d6", 1.8)
+
+    # The closest ones frame it
+    near = [(-8, 58, 62), (60, 104, 132), (384, 424, 118), (426, 490, 40)]
+    front = skyline(322, near)
+    scene.fill(front, "#171530")
+    scene.fill(windows(323, near, 0.16, (4, 3)), "#4b4569")
+
+    # Signs with made up letters
+    def sign(left: int, top: int, width: int, letters: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        random = np.random.default_rng(seed)
+        bottom = top + letters * width + 6
+        board = (X >= left) & (X < left + width + 6) & (Y >= top) & (Y < bottom)
+        edge = board & ~((X >= left + 2) & (X < left + width + 4) & (Y >= top + 2) & (Y < bottom - 2))
+
+        def draw_letters(draw: ImageDraw.ImageDraw) -> None:
+            size = width - 6
+            for i in range(letters):
+                x, y = left + 6, top + 6 + i * width
+                points = [(x + a * size / 2, y + b * size / 2) for a in range(3) for b in range(3)]
+                for _ in range(4):
+                    a = int(random.integers(9))
+                    b = int(random.choice([j for j in range(9) if (j // 3 == a // 3) != (j % 3 == a % 3)]))
+                    draw.line((*points[a], *points[b]), 1, 2)
+
+        return board, edge | (paint(draw_letters) & board)
+
+    signs = {
+        "cyan": [(22, 92, 22, 5, 331), (398, 150, 16, 4, 332), (196, 206, 10, 3, 333)],
+        "pink": [(76, 156, 18, 4, 334), (446, 78, 24, 4, 335), (292, 196, 12, 3, 336)],
+    }
+    tubes = {}
+    for name, places in signs.items():
+        parts = [sign(*place) for place in places]
+        scene.fill(np.any([board for board, _ in parts], axis=0), {"cyan": "#16304a", "pink": "#3d1b42"}[name])
+        tubes[name] = np.any([tube for _, tube in parts], axis=0)
+    roofs = np.zeros((SIZE, SIZE), dtype=bool)
+    for left, right, top in near:
+        roofs |= (X >= left) & (X <= right) & (np.abs(Y - top - 3) < 1)
+
+    # The board, seen from just above it. One unit is half of the screen, at the bottom of it
+    ground = Y > horizon
+    depth = (SIZE - horizon) / np.maximum(Y - horizon, 0.5)
+    side = (X - 240) / 240 * depth
+    scene.fill(ground, "#1c1833")
+    scene.fill(ground & (Y > 312 + wave(341, 200) * 3), "#151329")
+
+    # Wet, so the signs are reflected in it
+    for name, color in (("cyan", "#1d3a52"), ("pink", "#48224c")):
+        reflection = np.zeros((SIZE, SIZE), dtype=bool)
+        for left, top, width, letters, seed in signs[name]:
+            length = letters * width * 0.62
+            x = left + width / 2 + 3 + wave(seed, 23)[Y] * 5
+            fade = np.clip((Y - horizon) / length, 0, 1)
+            broken = (Y + seed) % 7 < 6 - fade * 4
+            reflection |= ground & (fade < 1) & broken & (np.abs(X - x) < (width / 2 + 3) * (1 - fade * 0.35))
+        scene.fill(reflection, color)
+
+    # Traces that go to the city, with a few turns on the way
+    traces = {"cyan": np.zeros((SIZE, SIZE), dtype=bool), "pink": np.zeros((SIZE, SIZE), dtype=bool)}
+    holes = np.zeros((SIZE, SIZE), dtype=bool)
+    phase = np.zeros((SIZE, SIZE))
+    random = np.random.default_rng(343)
+    for i, start in enumerate(np.linspace(-5.2, 5.2, 27)):
+        turn, by = random.uniform(1.3, 5), random.choice((-0.2, 0.2))
+        line = start + np.clip((depth - turn) / 0.35, 0, 1) * by
+        end = random.uniform(1.6, 3.6) if random.random() < 0.4 else 9
+        # In pixels, and across the trace since the ones on the sides are almost horizontal
+        distance = np.abs(side - line) * 240 / depth / np.hypot(1, line * 240 / (SIZE - horizon))
+        trace = ground & (distance < np.maximum(2.6 / depth, 0.62)) & (depth < end)
+        ring = np.hypot(side - start - np.clip((end - turn) / 0.35, 0, 1) * by, (depth - end) * 0.7)
+        if end < 9:
+            trace |= ground & (ring < 0.1)
+            holes |= ground & (ring < 0.05)
+        traces["pink" if i % 3 == 1 else "cyan"] |= trace
+        phase[trace] = (random.uniform(0, 10) - depth**0.7 * 6)[trace]
+    traces["pink"] &= ~traces["cyan"]
+    for name, base, bright in (("cyan", "#24566b", "#8fe6e4"), ("pink", "#6b2f66", "#f59acb")):
+        mask = traces[name] & ~holes
+        scene.fill(mask, base)
+        # Away from us, so against the phase
+        scene.animate(mask, phase, pulse(10, 2.6) * 0.85, bright, -9)
+    for name, base, bright, period in (("cyan", "#3fa3ad", "#a5f0ea", 9), ("pink", "#c04f94", "#ffa9d2", 13)):
+        mask = tubes[name] | (roofs & ((X < 200) == (name == "pink")))
+        scene.fill(mask, base)
+        scene.animate(mask, X // 65 * 2, pulse(6, 2.6) * 0.7, bright, period)
+    return scene.finish()
+
+
+def rift() -> IndexedImage:
+    scene = Scene()
+    scene.picture("rift")
+    crystals, torches = (scene.pixels >= 42) & (scene.pixels < 45), scene.pixels == 45
+    scene.animate(crystals, Y / 16 + noise(401, 50, 50) * 1.5, pulse(8, 3.5) * 0.5, "#b8f2ff", -9)
+    scene.animate(torches, X // 40, np.array([0.1, 0.7, 0.3, 0.9, 0.5]), "#ffd27a", 4)
+    return scene.finish()
+
+
+def harbor() -> IndexedImage:
+    scene = Scene()
+    scene.picture("harbor")
+    lanterns = scene.pixels >= 42
+    scene.animate(lanterns, X // 30 + Y // 24, np.array([0.1, 0.5, 0.25, 0.7, 0.4]), "#ffd98a", 5)
+
+    # Short waves on the open water, longer when closer
+    boat = (X > 318) & (X < 424) & (Y > 362) & (Y < 434)
+    sea = ((Y > 408) | ((X > 322) & (Y > 352))) & ~boat & ~((Y > 446) & (X < 100))
+    random = np.random.default_rng(411)
+    glints = np.zeros((SIZE, SIZE), dtype=bool)
+    phase = np.zeros((SIZE, SIZE))
+    for _ in range(300):
+        y = int(random.integers(353, SIZE - 2))
+        length = int(random.uniform(7, 16) + (y - 353) * 0.16)
+        x = int(random.uniform(-10, SIZE))
+        area = (slice(y, y + 1 + (y - 353) // 70), slice(max(x, 0), x + length))
+        glints[area] = True
+        phase[area] = random.uniform(0, 7)
+    scene.animate(scene.common(glints & sea, 3), phase, pulse(7, 3) * 0.3, "#9fdcc4", 9)
+    return scene.finish()
+
+
+def foundry() -> IndexedImage:
+    scene = Scene()
+    scene.picture("foundry")
+    lava, arrows = (scene.pixels >= 34) & (scene.pixels < 38), scene.pixels == 38
+    scene.animate(lava, noise(421, 60, 60) * 5 + (X + Y) / 40, pulse(7, 3) * 0.4, "#ffb347", 14)
+    # Arrows go up and then to the right. They are drawn at 5 steps between every two of them
+    along = np.where(Y < 197, X - 349, 240 - Y)
+    scene.animate(arrows, np.round(along / (26.7 / 5)), pulse(5, 1.2), "#e8261c", 3)
+    return scene.finish()
+
+
+def platform() -> IndexedImage:
+    scene = Scene()
+    scene.picture("platform")
+    flames, stars = (scene.pixels >= 36) & (scene.pixels < 40), scene.pixels == 40
+    scene.animate(flames, Y / 9 + X // 33 * 2.3, pulse(6, 2.6) * 0.4, "#b9c4ff", 2.5)
+    phase = np.random.default_rng(431).uniform(0, 8, (SIZE, SIZE))
+    scene.animate(stars, phase, pulse(8, 3.5) * 0.75, "#0a0909", 11)
+    return scene.finish()
+
+
+def bridge() -> IndexedImage:
+    scene = Scene()
+    scene.picture("bridge")
+    # Mist that drifts through the valley
+    valley = (Y > 215) & (np.hypot((X - 262) / 150, (Y - 330) / 125) < 1 + noise(441, 60, 40) * 0.2)
+    drift = X / 34 + noise(442, 150, 40) * 4
+    scene.animate(scene.common(valley & (scene.pixels < 42), 4), drift, pulse(7, 3.2) * 0.16, "#b7a9ee", 30)
+    return scene.finish()
+
+
+def summit() -> IndexedImage:
+    scene = Scene()
+    scene.picture("summit")
+    flakes, phase = trails(451, 46, cycle=6, step=11, sway=20, size=(3, 2), slant=-0.2, right=SIZE + 90)
+    scene.animate(scene.common(flakes, 6), phase, pulse(6, 1.5) * 0.7, "#fff1ee", 7)
+    return scene.finish()
+
+
 SCENES: dict[str, Callable[[], IndexedImage]] = {
     scene.__name__: scene
     for scene in (
-        rain, stars, waterfall, dunes, pond, aurora, meadow,
-        snow, campfire, river, lake, bamboo, ocean, blossom,
-        fireflies, mist, volcano, underwater, autumn, supernova,
+        rain, stars, rift, waterfall, dunes, pond, bridge, aurora, meadow, foundry,
+        snow, campfire, river, hacker, lake, bamboo, harbor, ocean, blossom, platform,
+        fireflies, mist, neon, volcano, summit, underwater, autumn, supernova,
     )
 }
 
