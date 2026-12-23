@@ -75,6 +75,9 @@ SEND_ATTEMPTS = 3
 RESULT_TIMEOUT = 5
 MIN_BYTES_PER_SECOND = 5000
 WELCOME_TIMEOUT = 5
+# When the connection is lost because the computer goes to sleep, macOS drops what we send and bleak waits forever
+RESPONSE_TIMEOUT = 10
+DISCONNECT_TIMEOUT = 5
 # macOS silently drops what doesn't fit in its queue (somewhere above 22KB), and bleak doesn't check for it. Waiting
 # for a response every this many messages, about 8KB, means that everything before it was sent
 MESSAGES_PER_RESPONSE = 16 if sys.platform == "darwin" else None
@@ -294,6 +297,14 @@ def encode_image(image: Image.Image) -> EncodedImage:
     return EncodedImage(image.width, image.height, compress(pixels.astype("<u2").tobytes()))
 
 
+async def disconnect(client: BleakClient) -> None:
+    try:
+        async with asyncio.timeout(DISCONNECT_TIMEOUT):
+            await client.disconnect()
+    except TimeoutError:
+        pass  # Already lost
+
+
 class Panel:
     """A connected panel, use `Panel.connect` to get one."""
 
@@ -334,16 +345,19 @@ class Panel:
         client = BleakClient(device, disconnected_callback=lambda _: disconnected.set())
         await client.connect()
         try:
-            info = await client.read_gatt_char(INFO_UUID)
-            if info[0] != PROTOCOL_VERSION:
-                raise PanelError(f"panel speaks protocol version {info[0]}, expected {PROTOCOL_VERSION}")
-            _, max_write_size, nonce = INFO.unpack(info)
-            panel = cls(client, disconnected, Session(key, nonce), max_write_size)
-            await client.start_notify(EVENT_UUID, panel._handle_event)
-            await panel._handshake()
+            async with asyncio.timeout(RESPONSE_TIMEOUT):
+                info = await client.read_gatt_char(INFO_UUID)
+                if info[0] != PROTOCOL_VERSION:
+                    raise PanelError(f"panel speaks protocol version {info[0]}, expected {PROTOCOL_VERSION}")
+                _, max_write_size, nonce = INFO.unpack(info)
+                panel = cls(client, disconnected, Session(key, nonce), max_write_size)
+                await client.start_notify(EVENT_UUID, panel._handle_event)
+                await panel._handshake()
             return panel
-        except BaseException:
-            await client.disconnect()
+        except BaseException as e:
+            await disconnect(client)
+            if isinstance(e, TimeoutError):
+                raise PanelError("panel didn't answer") from e
             raise
 
     async def _handshake(self) -> None:
@@ -357,7 +371,7 @@ class Panel:
         return self
 
     async def __aexit__(self, *_) -> None:
-        await self._client.disconnect()
+        await disconnect(self._client)
 
     async def show(
         self,
@@ -483,7 +497,11 @@ class Panel:
     async def _write(self, message: bytes, response: bool = False) -> None:
         if self._disconnected.is_set():
             raise PanelError("disconnected")
-        await self._client.write_gatt_char(IMAGE_UUID, self._session.seal(message), response=response)
+        try:
+            async with asyncio.timeout(RESPONSE_TIMEOUT):
+                await self._client.write_gatt_char(IMAGE_UUID, self._session.seal(message), response=response)
+        except TimeoutError as e:
+            raise PanelError("panel didn't answer") from e
 
     async def _wait_result(self, future: asyncio.Future[int], timeout: float) -> int:
         disconnected = asyncio.ensure_future(self._disconnected.wait())
