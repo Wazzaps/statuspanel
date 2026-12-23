@@ -63,6 +63,16 @@ show the ones of an organization or user, more than once for several. Run `gh au
 Slack and the pull requests to review only exist with made up data, so for now they are just in the previews. To show
 them anyway remove the lines in `main()` of `client/desk_demo.py` that empty `chats` and `reviews`.
 
+To always run the desk demo in the background on macOS, install it as a LaunchAgent. The panel has to be nearby, since
+it only connects to that one from then on. It takes the same options as the desk demo:
+
+    ./launchagent/install.py --github-org NAME  # again to change the options, or after moving the repository
+    ./launchagent/stop.sh                       # until the next login, for example to run the desk demo by hand
+    ./launchagent/start.sh
+
+It runs the code in this repository, so stop and start it after changing something. It asks for permissions in the name
+of "Status Panel", a small app that it adds to `~/Applications`. The log is in `~/Library/Logs/statuspanel.log`.
+
 After 60 seconds without the computer the panel hides any page but the art, until it's back.
 
 `IndexedImage` has 256 colors, and the panel can animate it by itself by moving colors in the palette.
