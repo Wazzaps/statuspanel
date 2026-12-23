@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -18,6 +19,7 @@ from desk_data import MockData, Question, Session, SessionState, clean
 log = logging.getLogger("desk.claude")
 
 DEFAULT_SOCKET = Path.home() / ".local/state/herdr-core/default/default.sock"
+APP_BUNDLE_ID = "dev.herdr.app"
 URL_PREFIX = "herdr-terminal:"  # Not a real URL, see `open_terminal`
 
 RETRY_INTERVAL = 5
@@ -350,9 +352,16 @@ async def read_message(reader: asyncio.StreamReader) -> dict:
 async def open_terminal(url: str) -> None:
     """Shows the terminal of a session in the Herdr app."""
     app = shutil.which("herdr-app") or str(Path.home() / ".local/bin/herdr-app")
+    await run_command(app, "do", "agent.focus", "--terminal", url.removeprefix(URL_PREFIX))
+    if sys.platform == "darwin":
+        # That's only inside of its window, which may be behind other ones
+        await run_command("open", "-b", APP_BUNDLE_ID)
+
+
+async def run_command(*command: str) -> None:
     try:
         process = await asyncio.create_subprocess_exec(
-            app, "do", "agent.focus", "--terminal", url.removeprefix(URL_PREFIX),
+            *command,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
     except OSError as e:
