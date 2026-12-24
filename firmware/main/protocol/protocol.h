@@ -40,7 +40,7 @@
 
 #define SERVICE_UUID    PROTOCOL_UUID(0x01)
 #define INFO_CHR_UUID   PROTOCOL_UUID(0x02) // read, info_t, not encrypted
-#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, HELLO, IMAGE_BEGIN, IMAGE_DATA and KEEPALIVE
+#define IMAGE_CHR_UUID  PROTOCOL_UUID(0x03) // write, HELLO, IMAGE_BEGIN, IMAGE_DATA, KEEPALIVE and ROTATE
 #define EVENT_CHR_UUID  PROTOCOL_UUID(0x04) // notify, WELCOME, IMAGE_RESULT, CLICK, DRAG and PULL
 
 enum {
@@ -49,6 +49,8 @@ enum {
     /** Just the type, nothing else */
     MSG_KEEPALIVE    = 0x03,
     MSG_HELLO        = 0x04,
+    /** Stays like that until another one, also for the next clients. It starts without a rotation */
+    MSG_ROTATE       = 0x05,
     MSG_IMAGE_RESULT = 0x81,
     MSG_CLICK        = 0x82,
     MSG_WELCOME      = 0x83,
@@ -102,6 +104,12 @@ typedef struct __attribute__((packed)) {
     uint16_t height;
     uint32_t max_image_size;
 } msg_welcome_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    /** 1 to rotate the whole screen by 180 degrees, together with the touch. 0 to go back */
+    uint8_t rotated;
+} msg_rotate_t;
 
 /** What to do with an image once it's received */
 enum {

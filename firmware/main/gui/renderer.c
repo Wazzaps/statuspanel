@@ -66,6 +66,8 @@ static atomic_uint m_open_count = 0;
 /** Changes on every new image or keepalive */
 static atomic_uint m_update_count = 0;
 
+static atomic_bool m_rotated = false;
+
 void renderer_set_image(image_t* image) {
     // If the last one was never picked up it's stale by now, just drop it
     image_free(atomic_exchange(image->role == IMAGE_TO_PULL ? &m_pending_pull_image : &m_pending_image, image));
@@ -74,6 +76,10 @@ void renderer_set_image(image_t* image) {
 
 void renderer_keepalive(void) {
     atomic_fetch_add(&m_update_count, 1);
+}
+
+void renderer_set_rotated(bool rotated) {
+    atomic_store(&m_rotated, rotated);
 }
 
 unsigned renderer_get_open_count(void) {
@@ -85,6 +91,10 @@ static double now_seconds(void) {
 }
 
 void renderer_touch(int x, int y) {
+    if (atomic_load(&m_rotated)) {
+        x = LCD_WIDTH - 1 - x;
+        y = LCD_HEIGHT - 1 - y;
+    }
     double now = now_seconds();
     taskENTER_CRITICAL(&m_touch_lock);
     if (!m_pressed) {
@@ -348,6 +358,8 @@ static void renderer_task(void* arg) {
         int64_t blur_time = render_start - blur_after;
         int max_blur = blur_time < 0 ? 1 :
             blur_time < IMAGE_MAX_BLUR * BLUR_GROWTH_US ? 1 + blur_time / BLUR_GROWTH_US : IMAGE_MAX_BLUR;
+        // Not earlier, the last frame was already read above and that needs the rotation it was drawn with
+        framebuffer_set_rotated(atomic_load(&m_rotated));
         if (pulling && pull_transition.from != NULL) {
             pull_transition.progress = pull.edge / PULL_LENGTH;
             image_render(pull_image, framebuffers[back], 0, render_start / 1000, &pull_transition, 1);

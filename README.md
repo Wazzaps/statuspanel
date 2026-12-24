@@ -30,6 +30,9 @@ Needs [uv](https://docs.astral.sh/uv/), which takes care of everything Python.
 The first run of `idf.sh` downloads ESP-IDF (pinned in the script) and its toolchain into
 `.esp/`, about 4GB. Any other `idf.py` command works through it as well.
 
+Both demos take `--rotate`, which turns the screen by 180 degrees together with the touch. The panel stays like that
+until something connects without it. It does nothing on firmware from before this option, so flash it first.
+
 - `firmware/` keeps the last image compressed in PSRAM, and decompresses it again for every
   frame. The messages are described in `firmware/main/protocol/protocol.h`.
 - `client/statuspanel.py` is the library: `Panel.connect()`, `panel.show(image)` and

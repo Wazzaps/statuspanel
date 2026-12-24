@@ -44,6 +44,7 @@ SEALED_OVERHEAD = 4 + 16  # Counter and tag
 IMAGE_BEGIN = struct.Struct("<BBBBHHHBHBHBBII")
 EFFECTS = struct.Struct("<256s3s256sHHBB")
 PALETTE_CYCLE = struct.Struct("<BBi")  # start, count, period in ms
+ROTATE = struct.Struct("<BB")  # type, rotated
 IMAGE_DATA = struct.Struct("<BBI")  # type, id, offset
 IMAGE_RESULT = struct.Struct("<BBB")  # type, id, result
 CLICK = struct.Struct("<BBHH")  # type, id, x, y
@@ -54,6 +55,7 @@ MSG_IMAGE_BEGIN = 0x01
 MSG_IMAGE_DATA = 0x02
 MSG_KEEPALIVE = 0x03
 MSG_HELLO = 0x04
+MSG_ROTATE = 0x05
 MSG_IMAGE_RESULT = 0x81
 MSG_CLICK = 0x82
 MSG_WELCOME = 0x83
@@ -336,10 +338,13 @@ class Panel:
         self._max_message_size = max_write_size - SEALED_OVERHEAD
 
     @classmethod
-    async def connect(cls, address: str | None = None, timeout: float = 10, key: bytes | None = None) -> "Panel":
+    async def connect(
+        cls, address: str | None = None, timeout: float = 10, key: bytes | None = None, *, rotate: bool = False,
+    ) -> "Panel":
         """Connect to the panel with the given address, or to the first one found.
 
         `key` must be the one that's in the firmware, the default is to take it from `KEY_FILE`.
+        `rotate` turns everything by 180 degrees. The panel does that by itself, so images and clicks stay the same.
         """
         if key is None:
             key = load_key()
@@ -365,6 +370,8 @@ class Panel:
                 panel = cls(client, device, disconnected, Session(key, nonce), max_write_size)
                 await client.start_notify(EVENT_UUID, panel._handle_event)
                 await panel._handshake()
+                # Also when it's off, the last client could have turned it on
+                await panel._write(ROTATE.pack(MSG_ROTATE, rotate), response=True)
             return panel
         except BaseException as e:
             await disconnect(client, device)

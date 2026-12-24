@@ -111,6 +111,15 @@ static void handle_data(const uint8_t* message, size_t size) {
     }
 }
 
+static void handle_rotate(const uint8_t* message, size_t size) {
+    msg_rotate_t rotate;
+    if (size < sizeof(rotate)) {
+        return;
+    }
+    memcpy(&rotate, message, sizeof(rotate));
+    renderer_set_rotated(rotate.rotated != 0);
+}
+
 void image_receiver_handle(const uint8_t* message, size_t size) {
     if (size == 0) {
         return;
@@ -119,6 +128,7 @@ void image_receiver_handle(const uint8_t* message, size_t size) {
         case MSG_IMAGE_BEGIN: handle_begin(message, size); break;
         case MSG_IMAGE_DATA: handle_data(message, size); break;
         case MSG_KEEPALIVE: renderer_keepalive(); break;
+        case MSG_ROTATE: handle_rotate(message, size); break;
         default: ESP_LOGW(TAG, "unknown message type %u", message[0]); break;
     }
 }

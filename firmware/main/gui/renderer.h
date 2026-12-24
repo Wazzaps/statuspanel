@@ -17,6 +17,9 @@ void renderer_set_image(image_t* image);
  */
 void renderer_keepalive(void);
 
+/** Rotate everything by 180 degrees starting from the next frame, including the touch. Can be called from any task */
+void renderer_set_rotated(bool rotated);
+
 typedef struct {
     /** What was on screen when the finger went down, and where in that image it was */
     uint8_t image_id;
@@ -33,7 +36,10 @@ typedef struct {
     int end_y;
 } drag_t;
 
-/** Tell where the finger is, for scrolling. Call this for every reading from the touch controller */
+/**
+ * Tell where the finger is, for scrolling. Call this for every reading from the touch controller, the rotation
+ * is taken care of here
+ */
 void renderer_touch(int x, int y);
 
 typedef enum {

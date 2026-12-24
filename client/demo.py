@@ -133,6 +133,7 @@ async def run(panel: Panel, dashboard: Dashboard, interval: float) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
+    parser.add_argument("--rotate", action="store_true", help="rotate the screen by 180 degrees")
     parser.add_argument("--interval", type=float, default=0.25, help="seconds between updates (default: %(default)s)")
     parser.add_argument("--preview", metavar="FILE", help="save the image to a file instead of using a panel")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every update")
@@ -149,7 +150,7 @@ async def main() -> None:
     while True:
         try:
             log.info("looking for the panel")
-            async with await Panel.connect(args.address) as panel:
+            async with await Panel.connect(args.address, rotate=args.rotate) as panel:
                 log.info("connected, screen is %dx%d", panel.width, panel.height)
                 await run(panel, dashboard, args.interval)
         except (PanelError, BleakError, TimeoutError, OSError) as e:

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -10,6 +11,12 @@
 
 /** Call once, from the task that is going to draw */
 void framebuffer_init(void);
+
+/**
+ * Rotate everything by 180 degrees. Only call between frames, and after reading the last one,
+ * since `framebuffer_read` expects the rotation that it was drawn with.
+ */
+void framebuffer_set_rotated(bool rotated);
 
 /** Start drawing from the top row. Fill exactly LCD_HEIGHT rows, then call `framebuffer_end` */
 void framebuffer_begin(uint16_t* framebuffer);

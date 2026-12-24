@@ -1147,6 +1147,7 @@ def save_previews(desk: Desk, directory: Path) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--address", help="BLE address of the panel, default is the first one found")
+    parser.add_argument("--rotate", action="store_true", help="rotate the screen by 180 degrees")
     parser.add_argument("--preview", metavar="DIR", type=Path, help="save all pages as images instead of using a panel, with made up data")
     parser.add_argument(
         "--setup-weather", action="store_true", help="add the shortcut that gets the weather on macOS, and exit"
@@ -1221,7 +1222,7 @@ async def main() -> None:
         while True:
             try:
                 log.info("looking for the panel")
-                async with await Panel.connect(args.address) as panel:
+                async with await Panel.connect(args.address, rotate=args.rotate) as panel:
                     log.info("connected")
                     await PanelLoop(panel, desk).run()
             except (PanelError, BleakError, TimeoutError, OSError) as e:

@@ -176,7 +176,7 @@ esp_lcd_touch_handle_t lcd_panel_init_touch(void) {
         },
         .flags = {
             .swap_xy = 0,
-            // Rotated by 180 degrees, same as the image
+            // The panel is mounted upside down, see framebuffer.c. MSG_ROTATE comes on top of this
             .mirror_x = 1,
             .mirror_y = 1,
         },
