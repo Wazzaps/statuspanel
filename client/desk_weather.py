@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from desk_data import MockData, Weather
+from desk_power import wait_awake
 
 log = logging.getLogger("desk.weather")
 
@@ -25,7 +26,11 @@ DEFAULT_LOCATION = "Tel Aviv"
 DEFAULT_COORDINATES = {"latitude": 32.0853, "longitude": 34.7818}
 
 REFRESH_INTERVAL = 10 * 60
-RETRY_INTERVAL = 60
+# Whenever the shortcut fails macOS shows a notification, so don't try too often, and not right after waking up when
+# there is no network and location yet. The notification even turns on the screen for half a minute, that's not enough
+RETRY_INTERVAL = 60  # Twice as long after every failure
+MAX_RETRY_INTERVAL = 60 * 60
+SETTLE_TIME = 60
 RUN_TIMEOUT = 60  # The first time it asks for permission to use the location
 
 RAIN_NOTICE = timedelta(hours=12)
@@ -45,16 +50,23 @@ async def keep_weather_updated(data: MockData) -> None:
     if sys.platform != "darwin":
         return
     last_error = ""
+    retry_interval = RETRY_INTERVAL
+    await wait_awake(0, SETTLE_TIME)
     while True:
         try:
             data.weather = await fetch_weather()
             last_error = ""
+            retry_interval = RETRY_INTERVAL
         except (WeatherError, OSError) as e:
             data.weather = None
             if str(e) != last_error:
                 last_error = str(e)
                 log.warning("no weather, so it's hidden: %s", e)
-        await asyncio.sleep(RETRY_INTERVAL if data.weather is None else REFRESH_INTERVAL)
+        if data.weather is not None:
+            await wait_awake(REFRESH_INTERVAL, SETTLE_TIME)
+        else:
+            await wait_awake(retry_interval, SETTLE_TIME)
+            retry_interval = min(retry_interval * 2, MAX_RETRY_INTERVAL)
 
 
 async def run_command(*command: str) -> str:
