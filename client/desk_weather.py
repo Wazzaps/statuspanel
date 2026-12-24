@@ -1,4 +1,4 @@
-"""The weather of macOS at the current location, or a default one if it can't be found. There is none on other systems.
+"""The weather of macOS in one place, wherever the computer is. There is none on other systems.
 
 Only apps that are signed for it can ask macOS for the weather, but the Shortcuts app can do it for us. That takes a
 shortcut that has to be added once, see `set_up`.
@@ -21,17 +21,17 @@ from desk_power import wait_awake
 log = logging.getLogger("desk.weather")
 
 SHORTCUT = "Status Panel Weather"
-# When the current one can't be found. It's a part of the shortcut, so after a change add that again
-DEFAULT_LOCATION = "Tel Aviv"
-DEFAULT_COORDINATES = {"latitude": 32.0853, "longitude": 34.7818}
+# It's a part of the shortcut, so after a change add that again. The current one often can't be found after waking up
+LOCATION = "Tel Aviv"
+COORDINATES = {"latitude": 32.0853, "longitude": 34.7818}
 
 REFRESH_INTERVAL = 10 * 60
 # Whenever the shortcut fails macOS shows a notification, so don't try too often, and not right after waking up when
-# there is no network and location yet. The notification even turns on the screen for half a minute, that's not enough
+# there is no network yet. The notification even turns on the screen for half a minute, that's not enough
 RETRY_INTERVAL = 60  # Twice as long after every failure
 MAX_RETRY_INTERVAL = 60 * 60
 SETTLE_TIME = 60
-RUN_TIMEOUT = 60  # The first time it asks for permission to use the location
+RUN_TIMEOUT = 60
 
 RAIN_NOTICE = timedelta(hours=12)
 # By what macOS calls the conditions in English. In other languages it's always a cloud, with the right text
@@ -92,33 +92,23 @@ async def fetch_weather() -> Weather:
     if not ids:
         raise WeatherError("run with --setup-weather once to add the shortcut that gets it")
     errors = []
-    for use_default in (False, True):
-        for shortcut_id in ids:
-            try:
-                weather = parse(await run_shortcut(shortcut_id, use_default), datetime.now())
-            except WeatherError as e:
-                errors.append(str(e))
-                continue
-            if use_default:
-                log.info("no weather at the current location, so it's of %s: %s", DEFAULT_LOCATION, describe(errors))
-            return weather
-    raise WeatherError(describe(errors))
+    for shortcut_id in ids:
+        try:
+            return parse(await run_shortcut(shortcut_id), datetime.now())
+        except WeatherError as e:
+            errors.append(str(e))
+    raise WeatherError("; ".join(dict.fromkeys(errors)))
 
 
-def describe(errors: list[str]) -> str:
-    return "; ".join(dict.fromkeys(errors))
-
-
-async def run_shortcut(shortcut_id: str, use_default: bool) -> list[str]:
-    """Returns the lines of its output, for the current location or the default one."""
+async def run_shortcut(shortcut_id: str) -> list[str]:
+    """Returns the lines of its output."""
     with tempfile.TemporaryDirectory(prefix="statuspanel-") as directory:
         output = Path(directory) / "output"
-        command = ["shortcuts", "run", shortcut_id, "--output-path", str(output)]
-        if use_default:
-            input_file = Path(directory) / "input.txt"  # Any input will do
-            input_file.write_text(DEFAULT_LOCATION)
-            command += ["--input-path", str(input_file)]
-        await run_command(*command)
+        input_file = Path(directory) / "input.txt"  # Without any input it's the weather of the current location
+        input_file.write_text(LOCATION)
+        await run_command(
+            "shortcuts", "run", shortcut_id, "--input-path", str(input_file), "--output-path", str(output)
+        )
         # Every line ends up in a file of its own, in no particular order
         files = output.iterdir() if output.is_dir() else [output] if output.exists() else []
         return [line for file in files for line in file.read_text().splitlines() if line.strip()]
@@ -194,7 +184,7 @@ def set_up() -> None:
 
 
 def build_shortcut() -> dict:
-    """Outputs the lines that `parse` expects, for the default location with any input or the current one without."""
+    """Outputs the lines that `parse` expects, for `LOCATION` with any input or the current one without."""
     condition, loop, results = (str(uuid.uuid4()).upper() for _ in range(3))
 
     def action(name: str, **parameters: object) -> dict:
@@ -237,15 +227,15 @@ def build_shortcut() -> dict:
         ]
 
     # Text isn't accepted as a location, only what choosing one in the Shortcuts app results in
-    default_location = {
-        "locationName": DEFAULT_LOCATION,
+    location = {
+        "locationName": LOCATION,
         "placemark": {
-            "addressDictionary": {"Name": DEFAULT_LOCATION, "City": DEFAULT_LOCATION},
+            "addressDictionary": {"Name": LOCATION, "City": LOCATION},
             "location": {
-                **DEFAULT_COORDINATES, "altitude": 0.0, "horizontalAccuracy": 100.0, "verticalAccuracy": -1.0,
+                **COORDINATES, "altitude": 0.0, "horizontalAccuracy": 100.0, "verticalAccuracy": -1.0,
                 "course": -1.0, "speed": -1.0, "timestamp": datetime(2026, 1, 1),
             },
-            "region": {"center": DEFAULT_COORDINATES, "radius": 0.0, "identifier": DEFAULT_LOCATION},
+            "region": {"center": COORDINATES, "radius": 0.0, "identifier": LOCATION},
         },
     }
     now = {"Type": "Variable", "VariableName": "Now"}
@@ -269,7 +259,7 @@ def build_shortcut() -> dict:
                 "conditional", GroupingIdentifier=condition, WFControlFlowMode=0, WFCondition=100,  # Has any value
                 WFInput={"Type": "Variable", "Variable": attachment({"Type": "ExtensionInput"})},
             ),
-            *get_weather(WFWeatherCustomLocation=default_location),
+            *get_weather(WFWeatherCustomLocation=location),
             action("conditional", GroupingIdentifier=condition, WFControlFlowMode=1),  # Otherwise
             *get_weather(),  # For the current location by default
             action("conditional", GroupingIdentifier=condition, WFControlFlowMode=2),
